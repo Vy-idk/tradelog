@@ -1,4 +1,5 @@
 import type { CashBalance, Settings, Trade } from '../db/schema.ts'
+import { isIsoDate } from './dates.ts'
 import { isClosed, openPositions, tradePnl } from './pnl.ts'
 
 /** Trades are US-listed stocks and ETFs, so their prices and P&L are in dollars. */
@@ -60,11 +61,17 @@ const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 export function parseFxRates(body: unknown, fetchedAt: number): FxRates | null {
   if (typeof body !== 'object' || body === null) return null
   const { base, date, rates } = body as Record<string, unknown>
-  if (base !== 'USD' || typeof date !== 'string' || typeof rates !== 'object' || rates === null)
+  if (
+    base !== 'USD' ||
+    typeof date !== 'string' ||
+    !isIsoDate(date) ||
+    typeof rates !== 'object' ||
+    rates === null
+  )
     return null
   const clean: Record<string, number> = { USD: 1 }
   for (const [code, rate] of Object.entries(rates)) {
-    if (/^[A-Z]{3}$/.test(code) && finite(rate)) clean[code] = rate
+    if (code !== 'USD' && /^[A-Z]{3}$/.test(code) && finite(rate)) clean[code] = rate
   }
   if (Object.keys(clean).length < 2) return null
   return { base: 'USD', rates: clean, date, fetchedAt }

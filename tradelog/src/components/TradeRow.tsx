@@ -1,93 +1,96 @@
 import { Link } from 'react-router-dom'
+import { ArrowDownRight, ArrowUpRight, ChevronRight } from 'lucide-react'
 import type { Trade } from '../db/schema.ts'
 import { useAmounts } from '../lib/amounts.ts'
 import type { LivePrice } from '../lib/extended.ts'
 import { formatClock, formatDateRange, formatPrice, formatSignedPercent } from '../lib/format.ts'
 import { priceSessionShort } from '../lib/market.ts'
-import { isClosed, returnPct, tradePnl, unrealizedPnl } from '../lib/pnl.ts'
-import { SideBadge, StatusBadge } from './Badges.tsx'
+import { isClosed, returnPct, tradePnl, unrealizedPnl, unrealizedReturnPct } from '../lib/pnl.ts'
+import { SymbolMark } from './SymbolMark.tsx'
 import { pnlColor } from './styles.ts'
 
 type Props = {
   trade: Trade
-  currency: string
-  /** The last saved price, for an open trade's unrealized P&L */
   live?: LivePrice
-  /** True when the price may be out of date, e.g. it's old or the device is offline */
   liveStale: boolean
-  onQuickClose: (trade: Trade) => void
+  onQuickClose?: (trade: Trade) => void
 }
 
-function TradeRow({ trade, currency, live, liveStale, onQuickClose }: Props) {
+export default function TradeRow({ trade: t, live, liveStale, onQuickClose }: Props) {
   const amounts = useAmounts()
-  const closed = isClosed(trade)
-  const pnl = tradePnl(trade)
-  const pct = returnPct(trade)
-  const unrealized = !closed && live ? unrealizedPnl(trade, live.price) : null
-  const extendedSession = live?.session === 'pre' || live?.session === 'post' ? live.session : null
-  // Entry → exit date, then strategy and tags
-  const details = [
-    formatDateRange(trade.entryDate, trade.exitDate),
-    trade.partOf && 'Partial close',
-    trade.strategy,
-    trade.tags.map((t) => `#${t}`).join(' '),
-  ]
-    .filter(Boolean)
-    .join(' · ')
-
+  const closed = isClosed(t)
+  const price = t.exitPrice ?? live?.price
+  const pnl = closed ? tradePnl(t) : live ? unrealizedPnl(t, live.price) : null
+  const pct = closed ? returnPct(t) : live ? unrealizedReturnPct(t, live.price) : null
+  const Trend = t.side === 'long' ? ArrowUpRight : ArrowDownRight
+  const state = closed
+    ? formatDateRange(t.exitDate!)
+    : live?.source === 'manual'
+      ? 'Manual'
+      : liveStale
+        ? 'Stale · ' + formatClock(live!.fetchedAt)
+        : live?.session
+          ? priceSessionShort[live.session]
+          : 'Last'
   return (
-    <li className="flex items-stretch rounded-xl border border-border bg-surface">
-      <Link
-        to={`/trade/${trade.id}`}
-        className="flex min-w-0 flex-1 items-center gap-3 py-3 pr-2 pl-3"
-      >
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="truncate font-semibold">{trade.symbol}</span>
-            <SideBadge side={trade.side} />
-            <StatusBadge open={!closed} />
+    <li className="trade-line">
+      <Link className="trade-columns" to={'/trade/' + t.id}>
+        <div className="row-symbol">
+          <SymbolMark symbol={t.symbol} size={35} />
+          <div className="instrument">
+            <strong>{t.symbol}</strong>
+            <small>
+              <Trend size={13} className={t.side === 'long' ? 'text-gain' : 'text-loss'} />
+              {t.side === 'long' ? 'Long' : 'Short'}
+            </small>
           </div>
-          <p className="mt-0.5 truncate text-sm text-muted tabular-nums">
-            {amounts.quantity(trade.quantity)} @ {formatPrice(trade.entryPrice)}
-            {closed && ` → ${formatPrice(trade.exitPrice)}`}
-          </p>
-          <p className="mt-0.5 truncate text-xs text-muted">{details}</p>
         </div>
-        {pnl !== null && (
-          <div className="shrink-0 text-right tabular-nums">
-            <p className={`font-semibold ${pnlColor(pnl)}`}>{amounts.signedMoney(pnl, currency)}</p>
-            {pct !== null && (
-              <p className={`text-xs ${pnlColor(pnl)}`}>{formatSignedPercent(pct)}</p>
-            )}
-          </div>
-        )}
-        {unrealized !== null && live && (
-          <div className="shrink-0 text-right tabular-nums">
-            <p className={`font-medium ${pnlColor(unrealized)}`}>
-              {amounts.signedMoney(unrealized, currency)}
-            </p>
-            {liveStale ? (
-              <p className="text-xs text-amber-300">as of {formatClock(live.fetchedAt)}</p>
-            ) : extendedSession ? (
-              <p className="text-xs text-open">{priceSessionShort[extendedSession]}</p>
-            ) : (
-              <p className="text-xs text-muted">unrealized</p>
-            )}
-          </div>
-        )}
+        <div className="trade-state">
+          <span className={closed ? '' : 'open'}>
+            {closed ? (t.partOf ? 'Partial' : 'Closed') : 'Open'}
+          </span>
+        </div>
+        <div className="trade-setup">
+          <span>{t.strategy || '—'}</span>
+          {t.tags.length > 0 && <small>{t.tags.join(' · ')}</small>}
+        </div>
+        <div className="trade-when">{formatDateRange(t.entryDate)}</div>
+        <div className="trade-size">{amounts.quantity(t.quantity)}</div>
+        <div className="trade-entry">${formatPrice(t.entryPrice)}</div>
+        <div className="trade-last">
+          {price ? '$' + formatPrice(price) : '—'}
+          {price && <small className={!closed && liveStale ? 'text-amber-200' : ''}>{state}</small>}
+        </div>
+        <div className="trade-mobile">
+          {amounts.quantity(t.quantity)} @ {formatPrice(t.entryPrice)}
+          {closed
+            ? ' → ' + formatPrice(t.exitPrice)
+            : live && (liveStale || live.source === 'manual')
+              ? ' · ' + state
+              : ''}
+          {' · '}
+          {formatDateRange(t.entryDate, t.exitDate)}
+          {t.strategy && ' · ' + t.strategy}
+        </div>
+        <div className={`trade-outcome ${pnl === null ? 'text-muted' : pnlColor(pnl)}`}>
+          <strong>{pnl === null ? '—' : amounts.signedMoney(pnl, 'USD')}</strong>
+          {pct !== null && <small>{formatSignedPercent(pct)}</small>}
+        </div>
       </Link>
-      {!closed && (
+      {onQuickClose ? (
         <button
           type="button"
-          onClick={() => onQuickClose(trade)}
-          aria-label={`Close ${trade.symbol} trade`}
-          className="my-2 mr-2 shrink-0 self-center rounded-lg bg-accent/15 px-3 py-2 text-sm font-semibold text-accent"
+          onClick={() => onQuickClose(t)}
+          className="trade-close"
+          aria-label={`Close ${t.symbol} trade`}
         >
           Close
         </button>
+      ) : (
+        <Link className="trade-view" to={'/trade/' + t.id} aria-label={`View ${t.symbol} trade`}>
+          <ChevronRight size={16} />
+        </Link>
       )}
     </li>
   )
 }
-
-export default TradeRow

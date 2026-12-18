@@ -15,18 +15,28 @@ function niceStep(raw: number): number {
 export function niceTicks(min: number, max: number, count = 5): Ticks {
   if (!Number.isFinite(min) || !Number.isFinite(max)) return { ticks: [0], step: 1 }
   if (max < min) [min, max] = [max, min]
-  if (max - min < 1e-9) {
-    const pad = Math.max(Math.abs(min) * 0.01, 1)
-    min -= pad
-    max += pad
+  // A smaller interval would put the same cent amount on multiple grid lines.
+  const precision = Math.max(Math.abs(min), Math.abs(max)) * Number.EPSILON
+  const minimumStep = Math.max(0.01, precision * 4)
+  if (max - min < minimumStep) {
+    const pad = min === max ? Math.max(Math.abs(min) * 0.01, 1) : minimumStep * 2
+    min = Math.max(-Number.MAX_VALUE, min - pad)
+    max = Math.min(Number.MAX_VALUE, max + pad)
   }
-  const step = niceStep((max - min) / Math.max(count - 1, 1))
+  const step = niceStep(Math.max(minimumStep, (max - min) / Math.max(count - 1, 1)))
   const first = Math.floor(min / step + 1e-9) * step
   const last = Math.ceil(max / step - 1e-9) * step
+  if (!Number.isFinite(last - first)) {
+    return { ticks: [min, max], step: max - min }
+  }
   const ticks: number[] = []
-  for (let i = 0; first + i * step <= last + step / 2; i++) {
-    // toPrecision trims float noise like 0.30000000000000004
-    ticks.push(Number((first + i * step).toPrecision(12)))
+  const intervals = Math.round((last - first) / step)
+  for (let i = 0; i <= intervals; i++) {
+    // Trim float noise like 0.30000000000000004 without erasing small moves
+    // on an account with a large balance.
+    const value = first + i * step
+    const rounded = Number(value.toPrecision(12))
+    ticks.push(Math.abs(value - rounded) < step * 1e-8 ? rounded : value)
   }
   return { ticks, step }
 }

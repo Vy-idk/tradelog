@@ -1,333 +1,357 @@
-import { useMemo, useState } from 'react'
+import {
+  CalendarRange,
+  ChartNoAxesCombined,
+  ChevronDown,
+  CircleHelp,
+  Wallet,
+  X,
+} from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { EquityChart, MonthlyPnlChart, PnlBreakdown } from '../components/Charts.tsx'
+import { EquityChart } from '../components/Charts.tsx'
+import Modal from '../components/Modal.tsx'
+import { MonthlyCard, PnlCalendar } from '../components/PnlCalendar.tsx'
 import { StaleLabel } from '../components/Price.tsx'
 import Screen, { EmptyState } from '../components/Screen.tsx'
-import StatCard, { ChartCard } from '../components/StatCard.tsx'
-import { StatsIcon } from '../components/icons.tsx'
-import { chipClass, pnlColor, primaryActionClass } from '../components/styles.ts'
+import { BreakdownCard, TradeOutcomes, TradeStatistics } from '../components/StatCard.tsx'
+import { pnlColor, primaryActionClass } from '../components/styles.ts'
 import { useFxRates, useFxRefresh } from '../db/fx.ts'
-import { useLivePrices, usePriceRefresh, usePriceStatus } from '../db/quotes.ts'
-import type { Settings, StatsRange, Trade } from '../db/schema.ts'
+import { priceFailure, useLivePrices, usePriceRefresh, usePriceStatus } from '../db/quotes.ts'
+import type { StatsRange } from '../db/schema.ts'
 import { updateSettings, useLoadedSettings } from '../db/settings.ts'
 import { useTrades } from '../db/trades.ts'
+import { analyze, curveRows, type Analysis, type CurveMode } from '../lib/analytics.ts'
 import { useAmounts } from '../lib/amounts.ts'
-import { today } from '../lib/dates.ts'
-import {
-  formatDateRange,
-  formatDays,
-  formatDaysShort,
-  formatFactor,
-  formatMoney,
-  formatRatioPercent,
-  formatSignedPercent,
-} from '../lib/format.ts'
-import {
-  accountCurrencies,
-  accountValue,
-  convert,
-  openCost,
-  startingEquity,
-  sumBalances,
-  tradesIn,
-  TRADE_CURRENCY,
-  type AccountValue,
-  type FxRates,
-} from '../lib/fx.ts'
+import { isIsoDate, today } from '../lib/dates.ts'
+import { formatDateRange, formatDays, formatSignedPercent } from '../lib/format.ts'
+import { accountValue, openCost, TRADE_CURRENCY, type AccountValue } from '../lib/fx.ts'
 import { distinctSorted } from '../lib/journal.ts'
-import {
-  closedSince,
-  equityCurve,
-  equitySince,
-  holdingDays,
-  isClosed,
-  maxDrawdown,
-  pnlByMonth,
-  pnlBySide,
-  pnlByStrategy,
-  pnlBySymbol,
-  pnlByTag,
-  pnlByWeekday,
-  rangeStart,
-  streaks,
-  tradeStats,
-  type PnlRow,
-  type Streaks,
-} from '../lib/pnl.ts'
+import { BREAKEVEN, isClosed } from '../lib/pnl.ts'
+import { isStale } from '../lib/prices.ts'
 import { useNow } from '../lib/useNow.ts'
 import { useOnline } from '../lib/useOnline.ts'
+import { useReportAmounts } from '../lib/useReportAmounts.ts'
+import './analytics.css'
 
-/** The monthly chart stays readable on a phone with up to a year of bars. */
-const MAX_MONTHS = 12
-
-const RANGES: { value: StatsRange; label: string; name: string }[] = [
+const ranges: { value: StatsRange; label: string; name: string }[] = [
   { value: '30d', label: '30D', name: 'Last 30 days' },
   { value: '90d', label: '90D', name: 'Last 90 days' },
-  { value: 'ytd', label: 'YTD', name: 'This year' },
-  { value: '1y', label: '1Y', name: 'Last 12 months' },
+  { value: 'ytd', label: 'YTD', name: 'Year to date' },
+  { value: '1y', label: '1Y', name: 'Last 365 days' },
   { value: 'all', label: 'All', name: 'All time' },
 ]
 
-function plural(count: number, word: string): string {
-  return `${count} ${word}${count === 1 ? '' : 's'}`
-}
-
-const currencyNames = new Intl.DisplayNames(undefined, { type: 'currency' })
-const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
-const weekdayName = new Intl.DateTimeFormat(undefined, { weekday: 'long' })
-
-/** "₪" for ILS, or the code when the currency has no symbol of its own. */
-function currencySymbol(code: string): string {
-  try {
-    const parts = new Intl.NumberFormat(undefined, {
-      style: 'currency',
-      currency: code,
-      currencyDisplay: 'narrowSymbol',
-    }).formatToParts(0)
-    const symbol = parts.find((p) => p.type === 'currency')?.value
-    return symbol && symbol !== code ? symbol : ''
-  } catch {
-    return ''
-  }
-}
-
-/** Switches Stats between dollars, the main currency and any balance currencies. */
-function CurrencySwitch({
-  currencies,
-  shown,
-  rates,
-}: {
-  currencies: string[]
-  shown: string
-  rates: FxRates | null
-}) {
-  const perDollar = convert(1, TRADE_CURRENCY, shown, rates)
-  return (
-    <div className="mb-3 flex items-center justify-between gap-3">
-      <div
-        role="group"
-        aria-label="Show money in"
-        className="flex rounded-lg border border-border bg-bg p-1"
-      >
-        {currencies.map((c) => (
-          <button
-            key={c}
-            type="button"
-            aria-pressed={c === shown}
-            title={currencyNames.of(c) ?? c}
-            onClick={() => updateSettings({ statsCurrency: c })}
-            className="min-h-9 rounded-md px-3 text-sm font-semibold text-muted aria-pressed:bg-surface aria-pressed:text-inherit aria-pressed:shadow"
-          >
-            {`${currencySymbol(c)} ${c}`.trim()}
-          </button>
-        ))}
-      </div>
-      {shown !== TRADE_CURRENCY && perDollar !== null && rates && (
-        <p className="text-right text-xs text-muted tabular-nums">
-          $1 = {formatMoney(perDollar, shown)}
-          <br />
-          ECB rate, {shortDate.format(new Date(`${rates.date}T12:00:00`))}
-        </p>
-      )}
-    </div>
-  )
-}
-
-/** Picks the period Stats cover, counted by exit date. */
 function RangeSwitch({ range }: { range: StatsRange }) {
   return (
-    <div
-      role="group"
-      aria-label="Period"
-      className="mb-3 flex rounded-lg border border-border bg-bg p-1"
-    >
-      {RANGES.map((r) => (
+    <div className="an-switch an-range" role="group" aria-label="Period">
+      {ranges.map(({ value, label, name }) => (
         <button
-          key={r.value}
+          key={value}
           type="button"
-          aria-pressed={r.value === range}
-          aria-label={r.name}
-          onClick={() => updateSettings({ statsRange: r.value })}
-          className="min-h-9 flex-1 rounded-md text-sm font-semibold text-muted aria-pressed:bg-surface aria-pressed:text-inherit aria-pressed:shadow"
+          title={name}
+          aria-label={label + ' · ' + name}
+          aria-pressed={value === range}
+          onClick={() => updateSettings({ statsRange: value })}
         >
-          {r.label}
+          {label}
         </button>
       ))}
     </div>
   )
 }
 
-/** What the account is worth right now, with open trades at current prices. */
-function AccountCard({
-  account,
-  hasBalance,
-  currency,
-  pricedAt,
-  online,
-  now,
-}: {
-  account: AccountValue
-  hasBalance: boolean
-  currency: string
-  /** When the oldest price in use was fetched; null without prices */
-  pricedAt: number | null
-  online: boolean
-  now: number
-}) {
-  const amounts = useAmounts()
+function CurrencySwitch({ data }: { data: Analysis }) {
+  if (data.currencies.length < 2) return null
+  return (
+    <label className="an-select">
+      {data.currency}
+      <ChevronDown size={15} />
+      <select
+        aria-label="Display currency"
+        value={data.currency}
+        onChange={(event) => updateSettings({ statsCurrency: event.target.value })}
+      >
+        {data.currencies.map((code) => (
+          <option key={code}>{code}</option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+type ReportProps = { data: Analysis; account: AccountValue | null; stale: ReactNode }
+
+/** The current account always uses the full history, regardless of the range. */
+function AccountSummary({ data, account, stale }: ReportProps) {
+  const { signed, money } = useReportAmounts(data)
+  if (!account) return null
   const { value, cash, positions, realized, unrealized, open, priced } = account
   const unpriced = open - priced
+  if (!data.known && !open) {
+    return (
+      <p className="an-account an-sub">
+        <Link to="/settings">Add a balance</Link> to track account equity and returns.
+      </p>
+    )
+  }
   return (
-    <section className="mb-3 rounded-xl border border-border bg-surface p-4">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-sm text-muted">{hasBalance ? 'Account value' : 'Unrealized P&L'}</h2>
-        {pricedAt !== null && (
-          <StaleLabel
-            price={{ fetchedAt: pricedAt }}
-            failure={online ? undefined : 'offline'}
-            now={now}
-          />
+    <details className="an-account">
+      <summary>
+        <Wallet size={15} />
+        {data.known && (
+          <span>
+            Account value <strong>{money(value)}</strong>
+          </span>
+        )}
+        {open > 0 && (
+          <span className="an-open">
+            Open P&amp;L{' '}
+            <strong className={pnlColor(unrealized)}>{priced ? signed(unrealized) : '—'}</strong>
+          </span>
+        )}
+        {unpriced > 0 && <span>{unpriced} at cost</span>}
+        {stale}
+        <ChevronDown size={15} />
+      </summary>
+      <dl className="an-pairs">
+        {cash !== null ? (
+          <>
+            <div>
+              <dt>Cash</dt>
+              <dd>{money(cash)}</dd>
+            </div>
+            <div>
+              <dt>Open positions at cost</dt>
+              <dd>{money(openCost(data.ranged))}</dd>
+            </div>
+            <div>
+              <dt>Open positions now</dt>
+              <dd>{money(positions)}</dd>
+            </div>
+          </>
+        ) : (
+          data.known && (
+            <div>
+              <dt>Starting balance</dt>
+              <dd>{money(value - realized - unrealized)}</dd>
+            </div>
+          )
+        )}
+        <div>
+          <dt>Realized P&amp;L · all time</dt>
+          <dd>{signed(realized)}</dd>
+        </div>
+        <div>
+          <dt>Open trades with prices</dt>
+          <dd>
+            {priced} of {open}
+          </dd>
+        </div>
+      </dl>
+      {unpriced > 0 && (
+        <p className="an-sub">Unpriced trades count at cost and add no open P&amp;L.</p>
+      )}
+      {!data.known && <Link to="/settings">Add a balance to see account value</Link>}
+    </details>
+  )
+}
+
+const modes: { value: CurveMode; label: string }[] = [
+  { value: 'pnl', label: 'P&L' },
+  { value: 'equity', label: 'Equity' },
+  { value: 'drawdown', label: 'Drawdown' },
+]
+
+function CalculationNotes({ data }: { data: Analysis }) {
+  const [open, setOpen] = useState(false)
+  const { money } = useReportAmounts(data)
+  return (
+    <>
+      <button
+        className="an-help"
+        type="button"
+        aria-label="How performance is calculated"
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        <CircleHelp size={15} />
+      </button>
+      <Modal open={open} title="Performance metrics" onClose={() => setOpen(false)}>
+        <button
+          type="button"
+          aria-label="Close"
+          className="icon-btn modal-close"
+          onClick={() => setOpen(false)}
+        >
+          <X size={18} />
+        </button>
+        <div className="space-y-3 text-sm text-muted">
+          <p>
+            Net P&amp;L includes every exit in the period, including partial closes, after fees.
+            {data.known && data.start > 0 && ` Return uses opening equity of ${money(data.start)}.`}
+          </p>
+          <p>
+            Equity adds realized P&amp;L to the opening value. Only the last point can include open
+            trades. Unpriced positions count at cost.
+          </p>
+          <p>
+            Drawdown measures the drop from the highest realized balance so far, using daily closes.
+          </p>
+          <p>
+            Win rate includes break-even trades in the total. Streaks skip them. Profit factor
+            divides total profits by total losses in absolute terms.
+          </p>
+        </div>
+      </Modal>
+    </>
+  )
+}
+
+function Performance(props: ReportProps) {
+  const { data, account } = props
+  const { drawdown, stats, currency, start, known, from } = data
+  const [mode, setMode] = useState<CurveMode>('pnl')
+  const amounts = useAmounts()
+  const { signed, money } = useReportAmounts(data)
+  const live = account && account.priced > 0 ? account.value : undefined
+  const rows = useMemo(() => curveRows(data, mode, live), [data, mode, live])
+  const last = rows.at(-1)!
+  const isEquity = mode === 'equity'
+  const isRisk = mode === 'drawdown'
+  const noDecline = Math.abs(drawdown.amount) < BREAKEVEN
+  const pct = known && start > 0 ? (stats.totalPnl / start) * 100 : null
+
+  let heading = 'Net realized P&L'
+  let metric = signed(stats.totalPnl)
+  let badge = pct
+  let description: ReactNode = (
+    <>
+      <CalendarRange size={14} />
+      {formatDateRange(from, last.date)} · {data.days.size}{' '}
+      {data.days.size === 1 ? 'trading day' : 'trading days'}
+    </>
+  )
+  if (isEquity) {
+    heading = known ? 'Account equity' : 'Cumulative P&L'
+    metric = amounts.money(last.value, currency)
+    badge = null
+    description = (
+      <>
+        Started at {money(start)}
+        {last.kind === 'live' ? ' · Last point includes open trades' : ' · Closed trades only'}
+      </>
+    )
+  } else if (isRisk) {
+    heading = 'Max drawdown'
+    metric = noDecline ? 'None' : signed(drawdown.amount)
+    badge = noDecline ? null : drawdown.pct
+    description = noDecline ? (
+      'No end-of-day decline'
+    ) : (
+      <>
+        {formatDateRange(drawdown.peakDate ?? from, drawdown.troughDate)}
+        {' · '}
+        {data.recoveryDays === null
+          ? 'Peak not recovered'
+          : `Recovered ${formatDays(data.recoveryDays)} after trough`}
+      </>
+    )
+  }
+
+  return (
+    <section className="an-card an-performance">
+      <div className="an-heading">
+        <div className="an-title">
+          <h2>{heading}</h2>
+          <CalculationNotes data={data} />
+        </div>
+        <div role="group" aria-label="Performance chart" className="an-switch">
+          {modes.map(({ value, label }) => (
+            <button
+              type="button"
+              key={value}
+              aria-pressed={mode === value}
+              onClick={() => setMode(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="an-metric">
+        <strong>{metric}</strong>
+        {badge !== null && (
+          <span
+            className={pnlColor(badge)}
+            title={!isRisk ? `Return on opening equity of ${money(start)}` : undefined}
+          >
+            {formatSignedPercent(badge)}
+          </span>
         )}
       </div>
-      {hasBalance ? (
-        <>
-          <p className="mt-1 truncate text-3xl font-semibold tabular-nums">
-            {amounts.money(value, currency)}
-          </p>
-          {priced > 0 && (
-            <p className={`mt-1 text-sm tabular-nums ${pnlColor(unrealized)}`}>
-              {amounts.signedMoney(unrealized, currency)} unrealized
-            </p>
-          )}
-          <p className="mt-1 text-sm text-muted tabular-nums">
-            {cash === null ? (
-              <>
-                Started at {amounts.money(value - realized - unrealized, currency)} ·{' '}
-                {amounts.signedMoney(realized, currency)} realized
-              </>
-            ) : (
-              <>
-                {amounts.money(cash, currency)} cash · {amounts.money(positions, currency)} in{' '}
-                {plural(open, 'open trade')}
-              </>
-            )}
-          </p>
-        </>
-      ) : (
-        <>
-          <p
-            className={`mt-1 truncate text-3xl font-semibold tabular-nums ${pnlColor(unrealized)}`}
-          >
-            {amounts.signedMoney(unrealized, currency)}
-          </p>
-          <p className="mt-1 text-sm text-muted">
-            <Link to="/settings" className="text-accent underline underline-offset-2">
-              Add your cash or a starting balance
-            </Link>{' '}
-            to see your account value.
-          </p>
-        </>
-      )}
-      {unpriced > 0 && (
-        <p className="mt-2 text-xs text-muted">
-          {unpriced === 1
-            ? "1 open trade doesn't have a price yet, so it counts at cost."
-            : `${unpriced} open trades don't have a price yet, so they count at cost.`}
-        </p>
-      )}
+      <div className="an-sub">{description}</div>
+      <EquityChart key={mode + from} rows={rows} mode={mode} currency={currency} />
+      <AccountSummary {...props} />
     </section>
   )
 }
 
-type View = 'strategy' | 'symbol' | 'tag' | 'side' | 'weekday'
-
-const VIEWS: { value: View; label: string; note?: string }[] = [
-  { value: 'strategy', label: 'Strategy' },
-  { value: 'symbol', label: 'Symbol' },
-  { value: 'tag', label: 'Tag', note: 'A trade with several tags counts under each one.' },
-  { value: 'side', label: 'Side' },
-  { value: 'weekday', label: 'Day', note: 'By the day each trade closed.' },
-]
-
-type Breakdowns = Record<View, (PnlRow & { label: string })[]>
-
-function breakdowns(trades: Trade[]): Breakdowns {
-  // January 4, 2026 was a Sunday, so counting on from it gives each getDay() value
-  const weekday = (key: string) => weekdayName.format(new Date(2026, 0, 4 + Number(key)))
-  const labelled = (rows: PnlRow[], label: (key: string) => string) =>
-    rows.map((r) => ({ ...r, label: label(r.key) }))
-  return {
-    strategy: labelled(pnlByStrategy(trades), (k) => k || 'No strategy'),
-    symbol: labelled(pnlBySymbol(trades), (k) => k),
-    tag: labelled(pnlByTag(trades), (k) => (k ? `#${k}` : 'No tag')),
-    side: labelled(pnlBySide(trades), (k) => (k === 'long' ? 'Long' : 'Short')),
-    weekday: labelled(pnlByWeekday(trades), weekday),
-  }
-}
-
-/** Where the P&L came from: one card that switches between ways of slicing it. */
-function BreakdownCard({ rows, currency }: { rows: Breakdowns; currency: string }) {
-  const [view, setView] = useState<View>('strategy')
-  // Without any tags, that view would only say so
-  const views = VIEWS.filter((v) => v.value !== 'tag' || rows.tag.some((r) => r.key))
-  const current = views.find((v) => v.value === view) ?? views[0]
+function AnalyticsGrid(props: ReportProps) {
+  const { data } = props
+  const [selected, setSelected] = useState<string | null>(null)
+  const index = data.months.findIndex((row) => row.month === selected)
+  const monthIndex = index < 0 ? data.months.length - 1 : index
+  const month = { data, monthIndex, onMonth: setSelected }
   return (
-    <ChartCard title="P&L by">
-      <div role="group" aria-label="Break down P&L by" className="mb-3 flex flex-wrap gap-2">
-        {views.map((v) => (
-          <button
-            key={v.value}
-            type="button"
-            aria-pressed={v.value === current.value}
-            onClick={() => setView(v.value)}
-            className={chipClass}
-          >
-            {v.label}
-          </button>
-        ))}
-      </div>
-      <PnlBreakdown key={current.value} rows={rows[current.value]} currency={currency} />
-      {current.note && <p className="mt-3 text-xs text-muted">{current.note}</p>}
-    </ChartCard>
+    <div className="an-dashboard">
+      <Performance {...props} />
+      <TradeOutcomes data={data} />
+      <PnlCalendar {...month} />
+      <BreakdownCard data={data} />
+      <MonthlyCard {...month} />
+      <TradeStatistics data={data} />
+    </div>
   )
 }
 
-/** "3 wins" or "2 losses" in a row, or nothing to report. */
-function currentStreak({ current }: Streaks): string {
-  if (current === 0) return '—'
-  if (current > 0) return plural(current, 'win')
-  return current === -1 ? '1 loss' : `${-current} losses`
-}
-
-type Shown = {
-  currency: string
-  /** Units of the shown currency per dollar */
-  rate: number
-  /** Where the equity curve starts, in the shown currency */
-  start: number
-  /** A currency that has no exchange rate yet, if one is needed */
-  missing: string | null
-}
-
-/** The currency to show money in, falling back to dollars when a rate is missing. */
-function pickShown(
-  settings: Settings,
-  trades: Trade[],
-  wanted: string,
-  rates: FxRates | null,
-): Shown {
-  const rate = convert(1, TRADE_CURRENCY, wanted, rates)
-  const start = startingEquity(settings, trades, wanted, rates)
-  if (rate !== null && start.ok)
-    return { currency: wanted, rate, start: start.value, missing: null }
-  const inDollars = startingEquity(settings, trades, TRADE_CURRENCY, rates)
-  return {
-    currency: TRADE_CURRENCY,
-    rate: 1,
-    // Without a rate for a balance, the curve can only start from zero
-    start: inDollars.ok ? inDollars.value : 0,
-    missing: rate === null ? wanted : start.ok ? null : start.missing,
-  }
+function EmptyReport({ data, account, stale }: ReportProps) {
+  const hasOpen = data.stats.openCount > 0
+  return (
+    <>
+      {account && (hasOpen || data.known) && (
+        <div className="an-card">
+          <AccountSummary data={data} account={account} stale={stale} />
+        </div>
+      )}
+      {data.everClosed ? (
+        <EmptyState
+          icon={<CalendarRange />}
+          title="No exits in this period"
+          text="Choose a longer period to include earlier trades."
+          action={
+            <button
+              type="button"
+              className={primaryActionClass}
+              onClick={() => updateSettings({ statsRange: 'all' })}
+            >
+              Show all time
+            </button>
+          }
+        />
+      ) : (
+        <EmptyState
+          icon={<ChartNoAxesCombined />}
+          title={hasOpen ? 'Close a trade to see performance' : 'Your first trade starts the chart'}
+          text="As trades close, track net returns, drawdowns and results by day, symbol or strategy."
+          action={
+            <Link to={hasOpen ? '/journal' : '/trade/new'} className={primaryActionClass}>
+              {hasOpen ? 'Go to journal' : 'Log a trade'}
+            </Link>
+          }
+        />
+      )}
+    </>
+  )
 }
 
 function Stats() {
@@ -338,300 +362,86 @@ function Stats() {
   const online = useOnline()
   const status = usePriceStatus()
   const now = useNow(15_000)
-  const currencies = settings ? accountCurrencies(settings) : [TRADE_CURRENCY]
-  useFxRefresh(currencies.length > 1)
-  // The switch's last pick, unless that currency is no longer in use
-  const wanted =
-    settings && currencies.includes(settings.statsCurrency)
-      ? settings.statsCurrency
-      : (settings?.currency ?? TRADE_CURRENCY)
-  const range = settings?.statsRange ?? 'all'
-  const todayIso = today(new Date(now))
+  const date = today(new Date(now))
 
-  const openSymbols = useMemo(
+  const data = useMemo(() => {
+    if (!trades || !settings || rates === undefined) return undefined
+    return analyze(trades, settings, rates, date)
+  }, [trades, settings, rates, date])
+  useFxRefresh(Boolean(data && data.currencies.length > 1))
+
+  const symbols = useMemo(
     () => distinctSorted((trades ?? []).filter((t) => !isClosed(t)).map((t) => t.symbol)),
     [trades],
   )
-  const live = useLivePrices(openSymbols, now)
+  const prices = useLivePrices(symbols, now)?.prices
   usePriceRefresh(
-    openSymbols,
+    symbols,
     { apiKey: settings?.finnhubApiKey ?? '', relayUrl: settings?.priceRelayUrl ?? '' },
     online,
     status.retryAt,
   )
-
-  const data = useMemo(() => {
-    if (!trades || !settings || rates === undefined) return undefined
-    const shown = pickShown(settings, trades, wanted, rates)
-    const converted = tradesIn(trades, shown.rate)
-    const from = rangeStart(range, todayIso)
-    const ranged = closedSince(converted, from)
-    const { points: curve, start } = equitySince(
-      equityCurve(converted, shown.start),
-      shown.start,
-      from,
-    )
-    return {
-      shown,
-      everClosed: converted.some(isClosed),
-      stats: tradeStats(ranged),
-      curve,
-      start,
-      drawdown: maxDrawdown(curve, start),
-      runs: streaks(ranged),
-      holding: holdingDays(ranged),
-      months: pnlByMonth(ranged),
-      rows: breakdowns(ranged),
-    }
-  }, [trades, settings, rates, wanted, range, todayIso])
-
-  const prices = live?.prices
   const account = useMemo(() => {
-    if (!data || !trades || !settings || !prices) return null
-    const last = new Map([...prices].map(([s, p]) => [s, p.price]))
-    return accountValue(settings, trades, last, data.shown.currency, rates)
-  }, [data, trades, settings, prices, rates])
+    if (!trades || !settings || !prices) return null
+    const quotes = new Map([...prices].map(([s, p]) => [s, p.price]))
+    return accountValue(settings, trades, quotes, TRADE_CURRENCY, rates)
+  }, [trades, settings, prices, rates])
 
-  if (!data || !trades || !settings) return <Screen title="Stats" />
+  if (!data || !settings) return <Screen title="Analytics" />
 
-  const { shown, everClosed, stats, curve, start, drawdown, runs, holding, months, rows } = data
-  const { currency } = shown
-  const hasBalance =
-    settings.balanceMode === 'current'
-      ? settings.cashBalances.length > 0
-      : settings.startingBalance > 0
-  // A balance in a currency with no rate yet leaves the curve starting from zero
-  const balanceKnown = hasBalance && shown.start !== 0
-  const money = (v: number) => amounts.signedMoney(v, currency)
-  const shownMonths = months.slice(-MAX_MONTHS)
-  const showAccount = account !== null && (hasBalance || account.priced > 0)
-  // The curve's last point includes open trades once any of them has a price
-  const liveEquity = account && account.priced > 0 ? account.value : undefined
-  const endEquity = liveEquity ?? curve.at(-1)?.equity ?? start
+  // A recent cached price can already be stale after a failed regular or extended refresh.
+  let stale: ReactNode = null
+  let manual = false
+  let oldest = Infinity
+  for (const symbol of symbols) {
+    const price = prices?.get(symbol)
+    if (price?.source === 'manual') manual = true
+    const failure = priceFailure(price, symbol, status, online)
+    if (price && price.fetchedAt < oldest && isStale(price, failure, now)) {
+      oldest = price.fetchedAt
+      stale = <StaleLabel price={price} failure={failure} now={now} />
+    }
+  }
 
-  const pricedAt =
-    prices && prices.size > 0 ? Math.min(...[...prices.values()].map((p) => p.fetchedAt)) : null
-  const cash =
-    settings.balanceMode === 'current' && hasBalance
-      ? sumBalances(settings.cashBalances, currency, rates)
-      : null
-
+  const props = {
+    data,
+    account,
+    stale: (
+      <>
+        {manual && <span className="text-amber-200">Manual prices</span>}
+        {stale}
+      </>
+    ),
+  }
+  const period = data.everClosed && <RangeSwitch range={settings.statsRange} />
   return (
-    <Screen title="Stats">
-      {currencies.length > 1 && (everClosed || showAccount) && (
-        <CurrencySwitch currencies={currencies} shown={currency} rates={rates ?? null} />
-      )}
-      {shown.missing && (
-        <p
-          role="status"
-          className="mb-3 rounded-lg border border-amber-300/40 bg-amber-300/10 p-3 text-sm text-amber-300"
-        >
-          No exchange rate for {shown.missing} yet, so money shows in US dollars
-          {!balanceKnown && ' and the equity curve starts from zero'}. Rates load when you&apos;re
-          online.
-        </p>
-      )}
-      {showAccount && (
-        <AccountCard
-          account={account}
-          hasBalance={hasBalance}
-          currency={currency}
-          pricedAt={pricedAt}
-          online={online}
-          now={now}
-        />
-      )}
-
-      {!everClosed ? (
-        stats.openCount === 0 ? (
-          <EmptyState
-            icon={<StatsIcon />}
-            title="No stats yet"
-            text="Once you close a trade, this is where your P&L, win rate, profit factor and equity curve appear."
-            action={
-              <Link to="/trade/new" className={primaryActionClass}>
-                Log a trade
-              </Link>
-            }
-          />
-        ) : (
-          <EmptyState
-            icon={<StatsIcon />}
-            title="Close a trade to see stats"
-            text={`Stats count closed trades only. Close ${
-              stats.openCount === 1
-                ? 'your open trade'
-                : `one of your ${stats.openCount} open trades`
-            } to see them here.`}
-            action={
-              <Link to="/" className={primaryActionClass}>
-                Go to journal
-              </Link>
-            }
-          />
-        )
-      ) : (
-        <>
-          <RangeSwitch range={range} />
-          {stats.closedCount === 0 ? (
-            <EmptyState
-              icon={<StatsIcon />}
-              title="Nothing closed in this period"
-              text="Pick a longer period to see your stats."
-            />
-          ) : (
-            <div className="space-y-3">
-              <dl className="grid grid-cols-2 gap-3">
-                <div className="col-span-2 rounded-xl border border-border bg-surface p-4">
-                  <dt className="text-sm text-muted">Total P&amp;L</dt>
-                  <dd
-                    className={`mt-1 truncate text-3xl font-semibold tabular-nums ${pnlColor(stats.totalPnl)}`}
-                  >
-                    {money(stats.totalPnl)}
-                  </dd>
-                  <dd className="mt-1 text-sm text-muted tabular-nums">
-                    {balanceKnown && start > 0 && (
-                      <span className={pnlColor(stats.totalPnl)}>
-                        {formatSignedPercent((stats.totalPnl / start) * 100)} on{' '}
-                        {amounts.money(start, currency)} ·{' '}
-                      </span>
-                    )}
-                    {plural(stats.closedCount, 'closed trade')}
-                    {stats.openCount > 0 && `, ${stats.openCount} open`}
-                  </dd>
-                </div>
-                <StatCard
-                  label="Win rate"
-                  value={formatRatioPercent(stats.winRate!)}
-                  detail={`${stats.wins}W · ${stats.losses}L${stats.breakeven ? ` · ${stats.breakeven} BE` : ''}`}
-                />
-                <StatCard
-                  label="Profit factor"
-                  value={stats.profitFactor === null ? '—' : formatFactor(stats.profitFactor)}
-                  valueClass={
-                    stats.profitFactor === null
-                      ? ''
-                      : stats.profitFactor >= 1
-                        ? 'text-gain'
-                        : 'text-loss'
-                  }
-                  detail="Gross win ÷ gross loss"
-                />
-                <StatCard
-                  label="Avg win"
-                  value={stats.avgWin === null ? '—' : money(stats.avgWin)}
-                  valueClass={stats.avgWin === null ? '' : 'text-gain'}
-                  detail={
-                    stats.largestWin === null ? 'No wins yet' : `Best ${money(stats.largestWin)}`
-                  }
-                />
-                <StatCard
-                  label="Avg loss"
-                  value={stats.avgLoss === null ? '—' : money(stats.avgLoss)}
-                  valueClass={stats.avgLoss === null ? '' : 'text-loss'}
-                  detail={
-                    stats.largestLoss === null
-                      ? 'No losses yet'
-                      : `Worst ${money(stats.largestLoss)}`
-                  }
-                />
-                <StatCard
-                  label="Avg trade"
-                  value={money(stats.avgTrade!)}
-                  valueClass={pnlColor(stats.avgTrade!)}
-                  detail="P&L per closed trade"
-                />
-                <StatCard
-                  label="Trades"
-                  value={String(stats.closedCount)}
-                  detail={`${stats.openCount} open · ${amounts.money(stats.totalFees, currency)} fees`}
-                />
-                <StatCard
-                  label="Max drawdown"
-                  value={drawdown.amount === 0 ? 'None' : money(drawdown.amount)}
-                  valueClass={drawdown.amount === 0 ? '' : 'text-loss'}
-                  detail={
-                    drawdown.troughDate === null
-                      ? 'Equity never fell'
-                      : [
-                          drawdown.pct !== null && formatSignedPercent(drawdown.pct),
-                          formatDateRange(drawdown.peakDate ?? curve[0].date, drawdown.troughDate),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')
-                  }
-                />
-                <StatCard
-                  label="Avg hold"
-                  value={holding.all === null ? '—' : formatDays(holding.all)}
-                  detail={[
-                    holding.wins !== null && `Wins ${formatDaysShort(holding.wins)}`,
-                    holding.losses !== null && `Losses ${formatDaysShort(holding.losses)}`,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                />
-                <StatCard
-                  label="Current streak"
-                  value={currentStreak(runs)}
-                  valueClass={runs.current > 0 ? 'text-gain' : runs.current < 0 ? 'text-loss' : ''}
-                  detail="Skips break-evens"
-                />
-                <StatCard
-                  label="Longest streaks"
-                  value={`${runs.longestWin}W · ${runs.longestLoss}L`}
-                  detail="In a row, by exit date"
-                />
-              </dl>
-
-              <ChartCard title="Equity curve" aside={amounts.money(endEquity, currency)}>
-                <EquityChart
-                  points={curve}
-                  startingBalance={start}
-                  currency={currency}
-                  now={liveEquity}
-                />
-                {!hasBalance && (
-                  <p className="mt-2 text-xs text-muted">
-                    Starts from zero.{' '}
-                    <Link to="/settings" className="text-accent underline underline-offset-2">
-                      Add a starting balance or your cash today
-                    </Link>{' '}
-                    to track your account value.
-                  </p>
-                )}
-                {liveEquity !== undefined && (
-                  <p className="mt-2 text-xs text-muted">
-                    The last point adds your open trades at current prices.
-                  </p>
-                )}
-                {cash !== null && (
-                  <p className="mt-2 text-xs text-muted tabular-nums">
-                    Worked back from {amounts.money(cash, currency)} cash today
-                    {stats.openCount > 0 &&
-                      ` and ${amounts.money(openCost(trades) * shown.rate, currency)} in open trades at cost`}
-                    .
-                  </p>
-                )}
-                {currency !== TRADE_CURRENCY && (
-                  <p className="mt-2 text-xs text-muted">
-                    Trades are in US dollars, converted at today&apos;s rate.
-                  </p>
-                )}
-              </ChartCard>
-
-              <ChartCard
-                title="P&L by month"
-                aside={months.length > MAX_MONTHS ? `Last ${MAX_MONTHS} months` : undefined}
-              >
-                <MonthlyPnlChart months={shownMonths} currency={currency} />
-              </ChartCard>
-
-              <BreakdownCard rows={rows} currency={currency} />
-            </div>
-          )}
-        </>
-      )}
+    <Screen
+      title="Analytics"
+      action={
+        <div className="an-controls">
+          {period}
+          <CurrencySwitch data={data} />
+        </div>
+      }
+    >
+      <div className="an-report">
+        {period}
+        {data.missing && (
+          <p className="an-warning" role="status">
+            No saved {data.missing} rate. Showing USD
+            {data.known ? '.' : ' without an account balance.'} Rates refresh when you’re online.
+          </p>
+        )}
+        {data.stats.closedCount ? <AnalyticsGrid {...props} /> : <EmptyReport {...props} />}
+        {data.currency !== TRADE_CURRENCY && rates && (
+          <p className="an-sub">
+            {amounts.hidden
+              ? 'Converted from USD'
+              : `1 USD = ${amounts.money(data.rate, data.currency)}`}
+            {' · '}ECB reference rate{isIsoDate(rates.date) && ` · ${formatDateRange(rates.date)}`}
+          </p>
+        )}
+      </div>
     </Screen>
   )
 }

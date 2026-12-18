@@ -98,8 +98,11 @@ const AXIS_UNITS = [
 
 /** Decimal places in a number like 0.25 (2) or 500 (0). */
 function decimalPlaces(value: number): number {
-  const [, fraction = ''] = String(Number(value.toPrecision(6))).split('.')
-  return fraction.length
+  // Tiny steps on a large balance become e.g. 5e-7 in millions. Treating
+  // that as a whole number would give several grid lines the same label.
+  const [coefficient, exponent = '0'] = String(Number(value.toPrecision(6))).split('e')
+  const [, fraction = ''] = coefficient.split('.')
+  return Math.max(0, fraction.length - Number(exponent))
 }
 
 /**
@@ -131,7 +134,7 @@ export function axisMoneyFormatter(ticks: number[], currency: string): (value: n
 
   return (value: number) => {
     const parts = format.formatToParts(Math.abs(value) / (unit?.size ?? 1))
-    if (unit) {
+    if (unit && value !== 0) {
       // The suffix goes right after the digits, before a trailing symbol (25,5K €)
       let last = -1
       parts.forEach((p, i) => {

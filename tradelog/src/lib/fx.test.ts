@@ -56,6 +56,8 @@ describe('parseFxRates', () => {
 
   it('rejects anything else', () => {
     expect(parseFxRates(null, 0)).toBeNull()
+    expect(parseFxRates({ ...rates, date: '2026-02-31' }, 0)).toBeNull()
+    expect(parseFxRates({ ...rates, rates: { USD: 5, EUR: 0.9 } }, 0)?.rates.USD).toBe(1)
     expect(parseFxRates({ base: 'EUR', date: 'x', rates: { USD: 1 } }, 0)).toBeNull()
     expect(parseFxRates({ base: 'USD', date: 'x', rates: { ILS: -1 } }, 0)).toBeNull()
   })

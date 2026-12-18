@@ -1,4 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks'
+import { sampleData, useDemo } from './demo.ts'
 import { useEffect } from 'react'
 import { addDays, today } from '../lib/dates.ts'
 import {
@@ -18,10 +19,12 @@ const limiter = new RateLimiter(EARNINGS_PER_MINUTE, 60_000)
 /** Saved earnings dates for these symbols; undefined while loading. */
 export function useEarnings(symbols: string[]): ReadonlyMap<string, EarningsRow> | undefined {
   const key = symbols.join(',')
-  return useLiveQuery(async () => {
+  const demo = useDemo()
+  const rowsBySymbol = useLiveQuery(async () => {
     const rows = key ? await db.earnings.bulkGet(key.split(',')) : []
     return new Map(rows.filter((r) => r !== undefined).map((r) => [r.symbol, r]))
   }, [key])
+  return demo ? sampleData().earnings : rowsBySymbol
 }
 
 /** Asks about one symbol. False means stop for now: the next would fail the same way. */

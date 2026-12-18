@@ -1,5 +1,5 @@
 import {
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -8,6 +8,8 @@ import {
   type ReactNode,
 } from 'react'
 import { useSearchParams } from 'react-router-dom'
+import { Check, ChevronRight, DatabaseBackup, Info, Radio, UserRound, Wallet } from 'lucide-react'
+import './settings.css'
 import Field from '../components/Field.tsx'
 import Modal from '../components/Modal.tsx'
 import Screen from '../components/Screen.tsx'
@@ -90,9 +92,9 @@ function plural(count: number, word: string): string {
 
 function Section({ id, title, children }: { id?: string; title: string; children: ReactNode }) {
   return (
-    <section id={id} className="mb-6 scroll-mt-4">
-      <h2 className="mb-2 text-sm font-medium tracking-wide text-muted uppercase">{title}</h2>
-      <div className="space-y-4 rounded-xl border border-border bg-surface p-4">{children}</div>
+    <section id={id} className="panel preferences-panel">
+      <h2 className="panel-title">{title}</h2>
+      <div className="space-y-4">{children}</div>
     </section>
   )
 }
@@ -124,7 +126,7 @@ function AccountSettings({ settings }: { settings: AppSettings }) {
       <Field
         id="settings-currency"
         label="Main currency"
-        hint="Stats show money in this currency, and can switch to US dollars. Trades are always in dollars."
+        hint="Overview and Analytics use this currency. Individual trades use US dollars."
       >
         <select
           id="settings-currency"
@@ -201,7 +203,7 @@ function StartingBalance({ settings }: { settings: AppSettings }) {
         hint={
           saved
             ? `Saved: ${amounts.money(startingBalance, startingBalanceCurrency)}`
-            : 'Account value before your first logged trade; the equity curve starts here'
+            : 'Account value before your first logged trade'
         }
       >
         <div className="flex gap-2">
@@ -245,8 +247,8 @@ function CashBalances({ settings, rates }: { settings: AppSettings; rates: FxRat
       <p className="text-xs text-muted">
         The cash in your account today, in any currency. It updates as you log, close, edit or
         delete trades: dollars are used first, then other balances are converted at the saved rates.
-        Money back always lands in dollars. Trades already in your journal aren&apos;t counted again,
-        and you can correct these amounts at any time. Changes made while you use a starting
+        Money back always lands in dollars. Trades already in your journal aren&apos;t counted
+        again, and you can correct these amounts at any time. Changes made while you use a starting
         balance don&apos;t move this cash, so check it if you switch back.
       </p>
       {cashBalances.length > 0 && (
@@ -489,8 +491,8 @@ function PriceSettings({ settings }: { settings: AppSettings }) {
         <div className="flex gap-2">
           <input
             {...fieldA11y('settings-api-key', error || undefined)}
-            // A text field with masked dots, so iOS doesn't offer to save it as a password
-            className={`${inputClass} flex-1 font-mono ${reveal ? '' : '[-webkit-text-security:disc]'}`}
+            type={reveal ? 'text' : 'password'}
+            className={inputClass + ' flex-1 font-mono'}
             value={key}
             onChange={(e) => {
               setKey(e.target.value)
@@ -535,7 +537,7 @@ function PriceSettings({ settings }: { settings: AppSettings }) {
       )}
 
       <p className="text-xs text-muted">
-        Prices come from Finnhub&apos;s free plan (US stocks, 60 requests a minute).{' '}
+        TradeLog sends ticker symbols to Finnhub for quotes, listing checks and earnings dates.{' '}
         <a
           href="https://finnhub.io/register"
           target="_blank"
@@ -693,9 +695,8 @@ function RelaySettings({ settings }: { settings: AppSettings }) {
       )}
 
       <p className="text-xs text-muted">
-        Pre-market (4:00–9:30 AM New York time) and after-hours (4:00–8:00 PM) prices come from
-        Yahoo Finance through your own free Cloudflare Worker, since Yahoo doesn&apos;t let web apps
-        call it directly. The setup steps are in the relay folder&apos;s README.
+        The optional relay sends symbols to your Cloudflare Worker for Yahoo Finance quotes outside
+        regular hours. Setup instructions are in the relay folder’s README.
       </p>
     </form>
   )
@@ -713,6 +714,7 @@ function BackupSettings({ source }: { source: BackupSource }) {
   const { lastBackupAt } = source.settings
   const due = backupReminderDue(source.trades, {
     lastBackupAt,
+    backupDirtySince: source.settings.backupDirtySince,
     backupReminderSnoozedUntil: null,
   })
 
@@ -768,7 +770,7 @@ function BackupSettings({ source }: { source: BackupSource }) {
         </p>
       </div>
 
-      <div className="grid gap-3">
+      <div className="grid gap-3 backup-buttons">
         <button
           type="button"
           onClick={exportJson}
@@ -812,23 +814,25 @@ function BackupSettings({ source }: { source: BackupSource }) {
       )}
 
       <p className="text-xs text-muted">
-        A backup holds your trades, watchlist, currencies and balances. Your API key isn't included.
-        CSV is for spreadsheets and can't be restored.
+        JSON includes trades, plans, watchlist, currencies and balances. API keys, saved quotes and
+        display preferences stay on this device. CSV is for spreadsheets only.
       </p>
 
-      <RestoreDialog
-        picked={picked}
-        source={source}
-        onClose={() => setPicked(null)}
-        onDone={(text) => {
-          setPicked(null)
-          setStatus({ tone: 'ok', text })
-        }}
-        onError={(text) => {
-          setPicked(null)
-          setStatus({ tone: 'error', text })
-        }}
-      />
+      {picked && (
+        <RestoreDialog
+          picked={picked}
+          source={source}
+          onClose={() => setPicked(null)}
+          onDone={(text) => {
+            setPicked(null)
+            setStatus({ tone: 'ok', text })
+          }}
+          onError={(text) => {
+            setPicked(null)
+            setStatus({ tone: 'error', text })
+          }}
+        />
+      )}
     </>
   )
 }
@@ -976,6 +980,7 @@ function RestoreDialog({
       {backup && replace && confirmReplace && (
         <>
           <p className="text-muted">
+            This replaces the entire watchlist{backup?.settings ? ', currencies and balances' : ''}.
             Your {plural(source.trades.length, 'trade')} will be replaced by the{' '}
             {plural(replace.trades.length, 'trade')} in the backup
             {replace.removed > 0 && `, and ${replace.removed} will be deleted`}. Export a backup
@@ -1008,7 +1013,7 @@ function RestoreDialog({
 const offlineText: Record<OfflineStatus, string> = {
   ready: 'Ready. TradeLog opens and saves trades without a connection.',
   pending: 'Saving the app for offline use…',
-  dev: 'Off while developing; the deployed app works offline',
+  dev: 'Development preview. Offline support is available in the production build.',
   unsupported: "This browser can't run TradeLog offline",
   failed: "Couldn't set up offline use. Reopen the app to try again.",
 }
@@ -1051,8 +1056,8 @@ function AboutSettings() {
           {!standalone && (
             <dd className="mt-1 text-xs text-muted">
               On iPhone, open this page in Safari and tap Share → Add to Home Screen, then always
-              open TradeLog from its icon. A browser tab keeps a separate copy of your data, and
-              Safari can erase it after 7 days without a visit.
+              open TradeLog from its icon. Store a backup before changing devices or clearing
+              browser data.
             </dd>
           )}
         </div>
@@ -1081,37 +1086,136 @@ function AboutSettings() {
   )
 }
 
+const pages = [
+  { name: 'Account', key: 'account', Icon: UserRound },
+  { name: 'Prices', key: 'prices', Icon: Radio },
+  { name: 'Backup', key: 'backup', Icon: DatabaseBackup },
+  { name: 'About', key: 'about', Icon: Info },
+]
+
+function Appearance({ settings }: { settings: AppSettings }) {
+  const options = {
+    lime: ['Lime', '#c0fa70'],
+    sky: ['Glacier', '#8ad4ff'],
+    violet: ['Iris', '#c1acff'],
+    gold: ['Apricot', '#ffbe80'],
+  } as const
+  return (
+    <Section title="Display">
+      <div className="preference-row">
+        <div>
+          <h3>Accent color</h3>
+          <p>Navigation, controls and equity charts</p>
+        </div>
+        <div className="swatches">
+          {(Object.keys(options) as (keyof typeof options)[]).map((k) => (
+            <button
+              type="button"
+              key={k}
+              aria-label={options[k][0]}
+              title={options[k][0]}
+              aria-pressed={(settings.accent ?? 'lime') === k}
+              style={{ backgroundColor: options[k][1] }}
+              onClick={() => updateSettings({ accent: k })}
+            >
+              {(settings.accent ?? 'lime') === k && <Check size={16} strokeWidth={2.5} />}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="preference-row">
+        <div>
+          <h3>Hide amounts</h3>
+          <p>Mask balances, results and share counts</p>
+        </div>
+        <button
+          className="privacy-switch"
+          role="switch"
+          aria-checked={settings.hideAmounts}
+          aria-label="Hide amounts"
+          onClick={() => updateSettings({ hideAmounts: !settings.hideAmounts })}
+        >
+          <span />
+        </button>
+      </div>
+    </Section>
+  )
+}
+
 function Settings() {
   const source = useBackupSource()
-  const [params] = useSearchParams()
-  const focusBackup = params.get('focus') === 'backup'
-  const loaded = source !== undefined
-
-  // "Restore a backup" on an empty journal lands on the Backup section
-  useEffect(() => {
-    if (loaded && focusBackup) document.getElementById('settings-backup')?.scrollIntoView()
-  }, [loaded, focusBackup])
-
+  const [params, setParams] = useSearchParams()
+  const focus = params.get('focus')
+  const page =
+    focus === 'api-key' || focus === 'relay'
+      ? 'prices'
+      : (pages.find((p) => p.key === focus)?.key ?? 'account')
+  const loaded = !!source
+  useLayoutEffect(() => {
+    const main = document.querySelector('main')
+    if (main) main.scrollTop = 0
+    if (loaded && focus === 'relay') document.getElementById('settings-relay')?.scrollIntoView()
+  }, [page, loaded, focus])
   return (
     <Screen title="Settings">
       {source && (
-        <>
-          <Section title="Account">
-            <AccountSettings settings={source.settings} />
-          </Section>
-          <Section title="Prices">
-            <PriceSettings settings={source.settings} />
-          </Section>
-          <Section title="Pre-market and after hours">
-            <RelaySettings settings={source.settings} />
-          </Section>
-          <Section id="settings-backup" title="Backup">
-            <BackupSettings source={source} />
-          </Section>
-          <Section title="About">
-            <AboutSettings />
-          </Section>
-        </>
+        <div className="preferences">
+          <div className="settings-menu">
+            <nav aria-label="Settings sections" className="panel">
+              {pages.map(({ name, key, Icon }) => (
+                <button
+                  key={key}
+                  aria-current={page === key ? 'page' : undefined}
+                  onClick={() => setParams({ focus: key }, { replace: true })}
+                >
+                  <Icon size={17} />
+                  {name}
+                  <ChevronRight size={14} />
+                </button>
+              ))}
+            </nav>
+            <div className="local-summary">
+              <Wallet size={16} />
+              <div>
+                <strong>On this device</strong>
+                <p>
+                  {plural(source.trades.length, 'trade')} ·{' '}
+                  {plural(source.watchlist.length, 'symbol')}
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="settings-content" key={page}>
+            {page === 'account' && (
+              <>
+                <Section title="Account balance">
+                  <AccountSettings settings={source.settings} />
+                </Section>
+                <Appearance settings={source.settings} />
+              </>
+            )}
+            {page === 'prices' && (
+              <>
+                <Section title="Market data">
+                  <PriceSettings settings={source.settings} />
+                </Section>
+                <Section id="settings-relay" title="Extended hours">
+                  <RelaySettings settings={source.settings} />
+                </Section>
+              </>
+            )}
+            {page === 'backup' && (
+              <Section title="Backup and restore">
+                <BackupSettings source={source} />
+              </Section>
+            )}
+            {page === 'about' && (
+              <Section title="About TradeLog">
+                <AboutSettings />
+              </Section>
+            )}
+          </div>
+        </div>
       )}
     </Screen>
   )

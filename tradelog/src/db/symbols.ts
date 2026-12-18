@@ -4,7 +4,7 @@ import {
   findListing,
   type SymbolCheck,
 } from '../lib/symbols.ts'
-import { priceClient } from './quotes.ts'
+import { priceClient, saveQuote } from './quotes.ts'
 import { db } from './schema.ts'
 
 const REQUEST_TIMEOUT = 10_000
@@ -49,10 +49,11 @@ export async function checkSymbol(symbol: string, apiKey: string): Promise<Symbo
   // Finnhub's free prices cover US listings only: a price means it's real
   const quote = await priceClient.getQuote(symbol, apiKey)
   if (quote.ok) {
-    await db.quotes.put(quote.quote).catch(() => {})
+    await saveQuote(quote.quote).catch(() => {})
     return remember(true)
   }
-  if (quote.error === 'not-found' || quote.error === 'no-access') return remember(false)
+  // A plan restriction says nothing about the symbol's validity.
+  if (quote.error === 'not-found') return remember(false)
   const reason =
     quote.error === 'invalid-key' || quote.error === 'rate-limited' || quote.error === 'offline'
       ? quote.error

@@ -238,7 +238,7 @@ export type LivePrice = {
   /** Pre-market, after hours or the close; null for a live regular-session price */
   session: PriceSession | null
   fetchedAt: number
-  source: 'finnhub' | 'yahoo'
+  source: 'finnhub' | 'yahoo' | 'manual' | 'sample'
 }
 
 /**
@@ -267,8 +267,8 @@ export function livePrice(
     change: quote.change,
     changePct: quote.changePct,
     time: quote.priceTime,
-    session: priceSession(quote.priceTime, now),
+    session: quote.manual ? null : priceSession(quote.priceTime, now),
     fetchedAt: quote.fetchedAt,
-    source: 'finnhub',
+    source: quote.manual ? 'manual' : 'finnhub',
   }
 }

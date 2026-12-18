@@ -9,7 +9,7 @@ export function useGoBack(): () => void {
   const navigate = useNavigate()
   const { key } = useLocation()
   return useCallback(() => {
-    if (key !== 'default') navigate(-1)
-    else navigate('/', { replace: true })
+    if (key !== 'default' && window.history.state?.idx > 0) navigate(-1)
+    else navigate('/journal', { replace: true })
   }, [key, navigate])
 }

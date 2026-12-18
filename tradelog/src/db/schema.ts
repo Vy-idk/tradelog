@@ -11,6 +11,9 @@ export type Trade = {
   quantity: number
   /** Per share */
   entryPrice: number
+  /** Optional original plan, in USD per share. No orders are placed. */
+  stopPrice?: number
+  targetPrice?: number
   /** YYYY-MM-DD */
   entryDate: string
   /** Null while the trade is open */
@@ -41,12 +44,17 @@ export type WatchItem = {
   symbol: string
   addedAt: number
   targetPrice?: number
+  targetDirection?: 'above' | 'below'
   note?: string
 }
 
 /** The last price fetched for a symbol, kept so it still shows offline. */
 export type Quote = {
   symbol: string
+  /** Most recent observations, oldest first. Optional for older cached quotes. */
+  history?: number[]
+  /** A price entered on this device, never treated as a provider quote. */
+  manual?: boolean
   /** Last traded price */
   price: number
   /** Change since the previous close */
@@ -139,7 +147,12 @@ export type Settings = {
   statsRange: StatsRange
   /** Masks money and share counts on screen, for using the app around other people */
   hideAmounts: boolean
+  accent?: 'lime' | 'sky' | 'violet' | 'gold'
   lastBackupAt: number | null
+  /** Tracks changes a scan of surviving trades cannot see, including deletes. */
+  backupDirtySince?: number | null
+  /** Keep newer edits pending if they happen while the share sheet is open. */
+  backupRevision?: number
   /** The backup reminder stays hidden until this time after tapping "Later" */
   backupReminderSnoozedUntil: number | null
 }

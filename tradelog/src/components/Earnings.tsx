@@ -15,6 +15,8 @@ export function EarningsNote({ row, today }: { row: EarningsRow | undefined; tod
   if (days > EARNINGS_ROW_DAYS) return null
   const color = days <= EARNINGS_SOON_DAYS ? 'text-amber-300' : 'text-muted'
   return (
-    <p className={`mt-0.5 truncate text-xs ${color}`}>{earningsText(date, row.hour, today)}</p>
+    <span className={`mt-0.5 truncate text-xs ${color}`}>
+      {earningsText(date, row.hour, today)}
+    </span>
   )
 }

@@ -1,4 +1,5 @@
 import type { Trade } from '../db/schema.ts'
+import { isClosed, tradePnl, unrealizedPnl } from './pnl.ts'
 
 /** Newest first: by entry date, then by when the trade was logged. */
 export function compareNewestFirst(a: Trade, b: Trade): number {
@@ -56,3 +57,46 @@ export function tagSuggestions(trades: Trade[]): string[] {
  * back lands where you left off. Reset to 0 to show the newest trades.
  */
 export const journalScroll = { top: 0 }
+
+/** Searches a copy, so changing order never mutates the database or preview rows. */
+export function searchTrades(
+  trades: Trade[],
+  params: URLSearchParams,
+  prices: ReadonlyMap<string, number>,
+) {
+  const get = (key: string) => params.get(key) ?? ''
+  const q = get('q').trim().toLowerCase()
+  const status = get('status')
+  const exit = get('exit')
+  const side = get('side')
+  const sort = get('sort')
+  const rows = filterTrades(trades, {
+    symbol: get('symbol'),
+    strategy: get('strategy'),
+    tag: get('tag'),
+  }).filter(
+    (t) =>
+      (!exit || t.exitDate === exit) &&
+      (!side || side === t.side) &&
+      (!status || status === (isClosed(t) ? 'closed' : 'open')) &&
+      (!q ||
+        [t.symbol, t.notes, t.strategy, ...t.tags, t.entryDate, t.exitDate]
+          .join(' ')
+          .toLowerCase()
+          .includes(q)),
+  )
+  const result = (trade: Trade) => {
+    const price = prices.get(trade.symbol)
+    return tradePnl(trade) ?? (price === undefined ? null : unrealizedPnl(trade, price))
+  }
+  if (sort === 'exit') rows.sort((a, b) => (b.exitDate ?? '').localeCompare(a.exitDate ?? ''))
+  else if (sort === 'oldest') rows.reverse()
+  else if (sort === 'profit' || sort === 'loss')
+    rows.sort((a, b) => {
+      const x = result(a)
+      const y = result(b)
+      if (x === null || y === null) return Number(x === null) - Number(y === null)
+      return (y - x) * (sort === 'profit' ? 1 : -1)
+    })
+  return rows
+}

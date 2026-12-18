@@ -10,18 +10,20 @@ import {
   type ImportPlan,
 } from '../lib/backup.ts'
 import { db } from './schema.ts'
-import { DEFAULT_SETTINGS, updateSettings } from './settings.ts'
+import { DEFAULT_SETTINGS, markBackupChange } from './settings.ts'
 
 /** Everything a backup contains, kept loaded so exporting needs no await before sharing. */
 export function useBackupSource(): BackupSource | undefined {
-  return useLiveQuery(async () => {
-    const [trades, watchlist, settings] = await Promise.all([
-      db.trades.toArray(),
-      db.watchlist.toArray(),
-      db.settings.get('app'),
-    ])
-    return { trades, watchlist, settings: { ...DEFAULT_SETTINGS, ...settings } }
-  })
+  return useLiveQuery(() =>
+    db.transaction('r', db.trades, db.watchlist, db.settings, async () => {
+      const [trades, watchlist, settings] = await Promise.all([
+        db.trades.toArray(),
+        db.watchlist.toArray(),
+        db.settings.get('app'),
+      ])
+      return { trades, watchlist, settings: { ...DEFAULT_SETTINGS, ...settings } }
+    }),
+  )
 }
 
 export type SaveOutcome = 'shared' | 'downloaded' | 'cancelled'
@@ -60,8 +62,21 @@ export async function exportJsonBackup(source: BackupSource): Promise<SaveOutcom
   const json = JSON.stringify(createBackup(source, now), null, 2)
   const file = new File([json], backupFileName('backup', now), { type: 'application/json' })
   const outcome = await saveFile(file)
-  if (outcome !== 'cancelled') await updateSettings({ lastBackupAt: now.getTime() })
+  if (outcome !== 'cancelled') await recordBackup(source.settings.backupRevision, now.getTime())
   return outcome
+}
+
+export async function recordBackup(revision: number | undefined, savedAt: number) {
+  await db.transaction('rw', db.settings, async () => {
+    const current = { ...DEFAULT_SETTINGS, ...(await db.settings.get('app')) }
+    if ((current.lastBackupAt ?? 0) > savedAt) return
+    await db.settings.put({
+      ...current,
+      lastBackupAt: savedAt,
+      backupDirtySince: current.backupRevision === revision ? null : current.backupDirtySince,
+      backupReminderSnoozedUntil: null,
+    })
+  })
 }
 
 export async function exportTradesCsv(source: BackupSource): Promise<SaveOutcome> {
@@ -91,8 +106,13 @@ export async function restoreBackup(backup: Backup, mode: ImportMode): Promise<I
         ...current,
         ...backup.settings,
         // The journal now matches the backup file, so it counts as backed up then
-        lastBackupAt: Math.max(current.lastBackupAt ?? 0, exportedAt),
+        lastBackupAt: Math.min(Date.now(), exportedAt),
+        backupDirtySince: null,
+        backupRevision: (current.backupRevision ?? 0) + 1,
+        backupReminderSnoozedUntil: null,
       })
+    } else if (plan.trades.length || plan.watchlist.length) {
+      await markBackupChange()
     }
     return plan
   })

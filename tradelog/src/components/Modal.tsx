@@ -25,7 +25,9 @@ function Modal({ open, onClose, title, children, align = 'center' }: Props) {
     <dialog
       ref={ref}
       aria-labelledby={titleId}
-      onClose={onClose}
+      onClose={() => {
+        if (open && !ref.current?.open) onClose()
+      }}
       // A click on the dialog element itself (not its content) is a backdrop click
       onClick={(e) => e.target === ref.current && onClose()}
       className={`mx-auto w-[calc(100%-2rem)] max-w-sm overscroll-contain rounded-2xl border border-border bg-surface p-0 text-inherit backdrop:bg-black/60 ${

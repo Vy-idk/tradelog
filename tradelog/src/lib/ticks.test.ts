@@ -18,6 +18,17 @@ describe('niceTicks', () => {
     expect(ticks.at(-1)).toBeGreaterThan(500)
     expect(niceTicks(0, 0).ticks).toEqual([-1, -0.5, 0, 0.5, 1])
   })
+
+  it('keeps axis labels distinct for tiny moves and on large balances', () => {
+    for (const start of [0, 30_000, 1e12]) {
+      const { ticks } = niceTicks(start, start + 0.002)
+      const labels = ticks.map(axisMoneyFormatter(ticks, 'USD'))
+      expect(new Set(labels).size).toBe(ticks.length)
+      expect(ticks.length).toBeGreaterThan(1)
+      expect(ticks[0]).toBeLessThanOrEqual(start)
+      expect(ticks.at(-1)!).toBeGreaterThanOrEqual(start + 0.002)
+    }
+  })
 })
 
 describe('axisMoneyFormatter', () => {
@@ -26,6 +37,7 @@ describe('axisMoneyFormatter', () => {
     ticks.map(axisMoneyFormatter(ticks, 'USD')).map((l) => l.replace(/[^\d.,KM−]/g, ''))
 
   it('uses short labels when they stay distinct', () => {
+    expect(labels([0, 10_000, 20_000])).toEqual(['0', '10K', '20K'])
     expect(labels([25_000, 25_500, 26_000])).toEqual(['25K', '25.5K', '26K'])
     expect(labels([1_000_000, 1_250_000])).toEqual(['1M', '1.25M'])
     expect(labels([-250, 0, 250])).toEqual(['−250', '0', '250'])
@@ -34,5 +46,13 @@ describe('axisMoneyFormatter', () => {
   it('falls back to full numbers when short ones would repeat', () => {
     expect(labels([25_000, 25_010, 25_020])).toEqual(['25,000', '25,010', '25,020'])
     expect(labels([0.5, 1, 1.5])).toEqual(['0.50', '1.00', '1.50'])
+  })
+
+  it('counts scientific notation in the step when converting to millions or billions', () => {
+    for (const start of [1e6, 1e9]) {
+      const { ticks } = niceTicks(start, start + 1)
+      expect(new Set(labels(ticks)).size).toBe(ticks.length)
+      expect(labels(ticks)).not.toContain(start === 1e6 ? '1M' : '1B')
+    }
   })
 })

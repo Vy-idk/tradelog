@@ -2,6 +2,7 @@ import type { CashBalance, Settings, Trade, WatchItem } from '../db/schema.ts'
 import { withCashMoved } from './cash.ts'
 import { isIsoDate, today } from './dates.ts'
 import { returnPct, tradePnl } from './pnl.ts'
+import { normalizeSymbol, symbolError } from './tradeDraft.ts'
 
 export const BACKUP_APP = 'tradelog'
 /** Bump when the file layout changes, and teach parseBackup to read the old one. */
@@ -72,13 +73,27 @@ function optionalString(raw: Raw, key: string): string {
 function readTrade(raw: unknown, now: number): Trade {
   if (!isObject(raw)) throw new FieldError("isn't a trade")
   const { id, symbol, side, quantity, entryPrice, entryDate, exitPrice, exitDate } = raw
-  if (typeof id !== 'string' || !id) throw new FieldError('missing id')
+  if (typeof id !== 'string' || !id.trim()) throw new FieldError('missing id')
+  if (id === 'new' || /[/?#%]/.test(id) || id === '.' || id === '..') {
+    throw new FieldError('invalid trade id')
+  }
   if (typeof symbol !== 'string' || !symbol.trim()) throw new FieldError('missing symbol')
+  if (symbolError(normalizeSymbol(symbol))) throw new FieldError('invalid symbol')
   if (side !== 'long' && side !== 'short') throw new FieldError('side must be long or short')
   if (!isPositive(quantity)) throw new FieldError('quantity must be a number above 0')
   if (!isPositive(entryPrice)) throw new FieldError('entry price must be a number above 0')
   if (typeof entryDate !== 'string' || !isIsoDate(entryDate))
     throw new FieldError('entry date must be YYYY-MM-DD')
+
+  const levels: Pick<Trade, 'stopPrice' | 'targetPrice'> = {}
+  for (const field of ['stopPrice', 'targetPrice'] as const) {
+    const value = raw[field]
+    if (value == null) continue
+    const above = (field === 'targetPrice') === (side === 'long')
+    if (!isPositive(value) || value > 1e12 || (above ? value <= entryPrice : value >= entryPrice))
+      throw new FieldError('invalid ' + field)
+    levels[field] = value
+  }
 
   const open = (exitPrice ?? null) === null && (exitDate ?? null) === null
   if (!open) {
@@ -90,6 +105,10 @@ function readTrade(raw: unknown, now: number): Trade {
 
   const fees = raw.fees ?? 0
   if (!isNumber(fees) || fees < 0) throw new FieldError("fees must be a number that isn't negative")
+  if (Math.max(quantity, entryPrice, open ? 0 : Number(exitPrice), fees) > 1e12)
+    throw new FieldError('a trade amount is too large')
+  if (optionalString(raw, 'strategy').trim().length > 40)
+    throw new FieldError('strategy must be 40 characters or fewer')
 
   const tags = raw.tags ?? []
   if (!Array.isArray(tags) || !tags.every((t) => typeof t === 'string'))
@@ -111,6 +130,7 @@ function readTrade(raw: unknown, now: number): Trade {
     quantity,
     entryPrice,
     entryDate,
+    ...levels,
     exitPrice: open ? null : (exitPrice as number),
     exitDate: open ? null : (exitDate as string),
     fees,
@@ -128,13 +148,18 @@ function readWatchItem(raw: unknown, now: number): WatchItem {
   if (!isObject(raw)) throw new FieldError("isn't a watchlist item")
   const { symbol, targetPrice, note } = raw
   if (typeof symbol !== 'string' || !symbol.trim()) throw new FieldError('missing symbol')
+  if (symbolError(normalizeSymbol(symbol))) throw new FieldError('invalid symbol')
   const item: WatchItem = {
     symbol: symbol.trim().toUpperCase(),
     addedAt: isNumber(raw.addedAt) ? raw.addedAt : now,
   }
   if (targetPrice !== undefined && targetPrice !== null) {
-    if (!isPositive(targetPrice)) throw new FieldError('target price must be a number above 0')
+    if (!isPositive(targetPrice) || targetPrice > 1e12)
+      throw new FieldError('target price must be a valid number above 0')
     item.targetPrice = targetPrice
+    if (raw.targetDirection === 'above' || raw.targetDirection === 'below')
+      item.targetDirection = raw.targetDirection
+    else if (raw.targetDirection != null) throw new FieldError('invalid target direction')
   }
   if (note !== undefined && note !== null) item.note = optionalString(raw, 'note')
   return item
@@ -154,12 +179,15 @@ function readSettings(raw: unknown): BackupSettings | null {
   if (balanceMode !== 'starting' && balanceMode !== 'current')
     throw new FieldError('balance mode must be starting or current')
   if (!Array.isArray(cashBalances)) throw new FieldError('cash balances must be a list')
+  const balances = cashBalances.map(readCashBalance)
+  if (new Set(balances.map((balance) => balance.id)).size !== balances.length)
+    throw new FieldError('cash balance ids must be unique')
   return {
     currency: currency.toUpperCase(),
     balanceMode,
     startingBalance,
     startingBalanceCurrency: startingBalanceCurrency.toUpperCase(),
-    cashBalances: cashBalances.map(readCashBalance),
+    cashBalances: balances,
   }
 }
 
@@ -230,6 +258,9 @@ export function parseBackup(text: string, now = Date.now()): ParseResult {
   }
 
   const errors: string[] = []
+  if (raw.trades === undefined && raw.watchlist === undefined) {
+    return { ok: false, error: 'This backup is missing both trades and watchlist.' }
+  }
   const tradeLabel = (t: unknown, i: number) => {
     if (i < 0) return 'Trades'
     const symbol = isObject(t) && typeof t.symbol === 'string' ? ` (${t.symbol})` : ''
@@ -273,6 +304,7 @@ export function parseBackup(text: string, now = Date.now()): ParseResult {
       ? raw.exportedAt
       : new Date(now).toISOString()
 
+  const watched = new Set<string>()
   return {
     ok: true,
     backup: {
@@ -281,9 +313,11 @@ export function parseBackup(text: string, now = Date.now()): ParseResult {
       exportedAt,
       trades,
       // One row per symbol, first one wins
-      watchlist: watchlist.filter(
-        (w, i) => watchlist.findIndex((x) => x.symbol === w.symbol) === i,
-      ),
+      watchlist: watchlist.filter((w) => {
+        if (watched.has(w.symbol)) return false
+        watched.add(w.symbol)
+        return true
+      }),
       settings,
     },
   }
@@ -339,7 +373,10 @@ export function planImport(
       else updated++
     }
     return {
-      trades: backup.trades,
+      // A hand-made file without balances cannot describe movements in local cash.
+      trades: backup.settings
+        ? backup.trades
+        : backup.trades.map((trade) => withCashMoved(trade, current.get(trade.id)?.cashMoved)),
       watchlist: backup.watchlist,
       added,
       updated,
@@ -403,12 +440,14 @@ function csvNumber(value: number | null, decimals = 8): string {
  * a formula (=, +, -, @) gets a leading apostrophe.
  */
 export function csvCell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+  const safe = /^(?:\s*[=+\-@]|[\t\r\n])/.test(value) ? `'${value}` : value
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 
 /** Trades as CSV for Excel or Google Sheets, oldest first. Numbers stay unformatted. */
 export function tradesCsv(trades: Trade[]): string {
+  const hasPlan = trades.some((t) => t.stopPrice !== undefined || t.targetPrice !== undefined)
+  const headers = hasPlan ? [...CSV_COLUMNS, 'Initial stop', 'Planned target'] : CSV_COLUMNS
   const rows = [...trades]
     .sort((a, b) => a.entryDate.localeCompare(b.entryDate) || a.createdAt - b.createdAt)
     .map((t) => {
@@ -429,9 +468,10 @@ export function tradesCsv(trades: Trade[]): string {
         csvCell(t.tags.join(', ')),
         csvCell(t.notes),
         csvCell(t.id),
+        ...(hasPlan ? [csvNumber(t.stopPrice ?? null), csvNumber(t.targetPrice ?? null)] : []),
       ].join(',')
     })
-  return [CSV_COLUMNS.map(csvCell).join(','), ...rows].join('\r\n') + '\r\n'
+  return [headers.map(csvCell).join(','), ...rows].join('\r\n') + '\r\n'
 }
 
 export const BACKUP_REMINDER_DAYS = 7
@@ -444,14 +484,19 @@ const DAY = 86_400_000
  */
 export function backupReminderDue(
   trades: Pick<Trade, 'createdAt' | 'updatedAt'>[],
-  settings: Pick<Settings, 'lastBackupAt' | 'backupReminderSnoozedUntil'>,
+  settings: Pick<Settings, 'lastBackupAt' | 'backupReminderSnoozedUntil' | 'backupDirtySince'>,
   now = Date.now(),
 ): boolean {
-  if (trades.length === 0) return false
   if (settings.backupReminderSnoozedUntil && now < settings.backupReminderSnoozedUntil) return false
   const due = BACKUP_REMINDER_DAYS * DAY
-  const { lastBackupAt } = settings
-  if (lastBackupAt === null) return now - Math.min(...trades.map((t) => t.createdAt)) >= due
-  const changedSince = trades.some((t) => t.updatedAt > lastBackupAt)
+  const { lastBackupAt, backupDirtySince } = settings
+  if (lastBackupAt === null) {
+    const first = trades.reduce(
+      (min, t) => Math.min(min, t.createdAt),
+      backupDirtySince ?? Infinity,
+    )
+    return now - first >= due
+  }
+  const changedSince = backupDirtySince != null || trades.some((t) => t.updatedAt > lastBackupAt)
   return changedSince && now - lastBackupAt >= due
 }

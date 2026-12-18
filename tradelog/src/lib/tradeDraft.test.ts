@@ -117,6 +117,19 @@ describe('validateDraft', () => {
     expect(validateDraft({ ...valid, entryDate: '10/01/2026' }).ok).toBe(false)
   })
 
+  it('enforces the maximum date even with native validation off', () => {
+    const later = { ...valid, exitPrice: '200', exitDate: '2026-10-02' }
+    expect(validateDraft(valid, '2026-09-30')).toMatchObject({
+      ok: false,
+      errors: { entryDate: expect.any(String) },
+    })
+    expect(validateDraft(later, '2026-10-01')).toMatchObject({
+      ok: false,
+      errors: { exitDate: expect.any(String) },
+    })
+    expect(validateDraft(later, '2026-10-02').ok).toBe(true)
+  })
+
   it('dedupes tags case-insensitively', () => {
     const result = validateDraft({ ...valid, tags: ['A+ setup', 'a+ setup', ' mistake '] })
     expect(result.ok && result.value.tags).toEqual(['A+ setup', 'mistake'])

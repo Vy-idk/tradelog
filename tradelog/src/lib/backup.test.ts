@@ -142,6 +142,17 @@ describe('parseBackup rejects bad files', () => {
     ).toMatch(/cash balance/)
   })
 
+  it('rejects ambiguous cash accounts and records that cannot be edited', () => {
+    const raw = validRaw()
+    const cash = { id: 'same', currency: 'USD', amount: 20 }
+    expect(error({ ...raw, settings: { ...settings, cashBalances: [cash, cash] } })).toMatch(
+      /unique/,
+    )
+    expect(error({ ...raw, trades: [trade({ id: 'new' })] })).toMatch(/invalid trade id/)
+    expect(error({ ...raw, watchlist: [{ symbol: 'A,B' }] })).toMatch(/invalid symbol/)
+    expect(error({ app: 'tradelog', version: 1 })).toMatch(/missing/)
+  })
+
   it('reads settings from before balances had their own currency', () => {
     const raw = validRaw()
     raw.settings = { currency: 'ils', startingBalance: 25_000 }
@@ -231,6 +242,12 @@ describe('cash records in backups', () => {
     const empty = { trades: [], watchlist: [] }
     const incoming = trade({ cashMoved: -500 })
     expect(planImport(empty, backupWith([incoming]), 'replace').trades[0].cashMoved).toBe(-500)
+  })
+
+  it('does not import cash movements in a file without account settings', () => {
+    const backup = { ...backupWith([trade({ cashMoved: 500 })]), settings: null }
+    const plan = planImport({ trades: [], watchlist: [] }, backup, 'replace')
+    expect(plan.trades[0].cashMoved).toBeUndefined()
   })
 })
 
@@ -332,6 +349,7 @@ describe('tradesCsv', () => {
     expect(csvCell('=HYPERLINK("x")')).toBe(`"'=HYPERLINK(""x"")"`)
     expect(csvCell('-5 lesson')).toBe("'-5 lesson")
     expect(csvCell('@me')).toBe("'@me")
+    expect(csvCell('  =1+2')).toBe("'  =1+2")
   })
 })
 

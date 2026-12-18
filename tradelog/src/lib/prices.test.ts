@@ -114,6 +114,16 @@ describe('isStale', () => {
   })
 })
 
+it('does not reuse a denied quote when the API key changes', async () => {
+  let count = 0
+  const client = createPriceClient({
+    fetch: async () =>
+      ++count === 1 ? new Response(null, { status: 403 }) : Response.json({ c: 42 }),
+  })
+  expect((await client.getQuote('TEST', 'first')).ok).toBe(false)
+  expect((await client.getQuote('TEST', 'second')).ok).toBe(true)
+})
+
 describe('RateLimiter', () => {
   it('allows `limit` requests per window, then waits for the oldest to expire', () => {
     let now = 0

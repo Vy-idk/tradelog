@@ -8,6 +8,7 @@ import {
   holdingDays,
   maxDrawdown,
   openPositions,
+  pnlByHolding,
   pnlByMonth,
   pnlBySide,
   pnlByStrategy,
@@ -19,6 +20,7 @@ import {
   streaks,
   tradePnl,
   tradeStats,
+  tradesForGroup,
   unrealizedPnl,
   unrealizedReturnPct,
 } from './pnl.ts'
@@ -196,6 +198,17 @@ describe('equityCurve', () => {
 })
 
 describe('pnlByMonth', () => {
+  it('stops at the last four-digit year and preserves leading zeros', () => {
+    expect(pnlByMonth([trade(5, { exitDate: '9999-12-31' })])).toEqual([
+      { month: '9999-12', pnl: 5, count: 1 },
+    ])
+    const months = pnlByMonth([
+      trade(3, { exitDate: '0998-12-01' }),
+      trade(5, { exitDate: '0999-02-01' }),
+    ])
+    expect(months.map((m) => m.month)).toEqual(['0998-12', '0999-01', '0999-02'])
+  })
+
   it('groups by exit month and fills empty months, across a year end', () => {
     const rows = pnlByMonth([
       trade(10, { exitDate: '2026-02-03' }),
@@ -277,6 +290,66 @@ describe('pnlByWeekday', () => {
       trade(3, { exitDate: '2026-10-26' }), // Monday
     ])
     expect(rows.map((r) => r.key)).toEqual(['1', '5', '0'])
+  })
+})
+
+describe('pnlByHolding', () => {
+  it('groups by calendar days including boundary values, skipping open trades', () => {
+    const rows = pnlByHolding([
+      trade(1, { exitDate: '2026-11-01' }),
+      trade(2, { exitDate: '2026-10-31' }),
+      trade(3, { exitDate: '2026-10-09' }),
+      trade(-4, { exitDate: '2026-10-08' }),
+      trade(5, { exitDate: '2026-10-01' }),
+      trade(null),
+    ])
+    expect(rows.map((r) => [r.count, r.pnl])).toEqual([
+      [1, 5],
+      [1, -4],
+      [2, 5],
+      [1, 1],
+    ])
+  })
+})
+
+describe('tradesForGroup', () => {
+  it('matches the win, loss and break-even counts in the outcome chart', () => {
+    const trades = [trade(8), trade(20), trade(1, { fees: 3 }), trade(0.001), trade(null)]
+    const stats = tradeStats(trades)
+    for (const key of ['wins', 'losses', 'breakeven'] as const) {
+      expect(tradesForGroup(trades, 'outcome', key)).toHaveLength(stats[key])
+    }
+  })
+
+  it('reconciles every detail list to its row after date filtering, including blank and multi-tag trades', () => {
+    const journal = [
+      trade(500, { exitDate: '2026-10-01' }),
+      trade(null),
+      trade(5, { exitDate: '2026-10-02', tags: ['gap', 'breakout'] }),
+      trade(-1, { exitDate: '2026-10-10', symbol: 'META', tags: ['gap'] }),
+      trade(2, { exitDate: '2026-10-15', side: 'short', strategy: 'Reversal' }),
+    ]
+    const ranged = closedSince(journal, '2026-10-02')
+    const groups = {
+      symbol: pnlBySymbol,
+      strategy: pnlByStrategy,
+      tag: pnlByTag,
+      weekday: pnlByWeekday,
+      holding: pnlByHolding,
+      side: pnlBySide,
+    }
+    for (const key of Object.keys(groups) as (keyof typeof groups)[]) {
+      for (const row of groups[key](ranged)) {
+        const detail = tradeStats(tradesForGroup(ranged, key, row.key))
+        expect(detail).toMatchObject({
+          closedCount: row.count,
+          openCount: 0,
+          wins: row.wins,
+          totalPnl: row.pnl,
+        })
+      }
+    }
+    expect(tradesForGroup(ranged, 'tag', 'gap').map((t) => t.symbol)).toEqual(['META', 'AAPL'])
   })
 })
 
@@ -394,7 +467,10 @@ describe('maxDrawdown', () => {
 describe('streaks', () => {
   const exits = (...pnls: number[]) =>
     pnls.map((pnl, i) =>
-      trade(pnl, { exitDate: `2026-10-${String(i + 1).padStart(2, '0')}`, entryDate: '2026-09-01' }),
+      trade(pnl, {
+        exitDate: `2026-10-${String(i + 1).padStart(2, '0')}`,
+        entryDate: '2026-09-01',
+      }),
     )
 
   it('finds the longest runs and the current one', () => {

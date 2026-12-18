@@ -3,19 +3,14 @@
  * the launch screen <link> tags always match the files on disk.
  */
 
-/** App background and logo green, as in the manifest and favicon.svg */
-export const BACKGROUND = '#0b0f14'
-export const LOGO = '#22c55e'
-
-/** The favicon's chart line in its 64-unit viewBox: points, stroke width and end dot */
-export const LOGO_LINE: [number, number][] = [
-  [12, 44],
-  [24, 32],
-  [34, 38],
-  [52, 18],
+/** Match the in-app mark in Brand.tsx, using a 36 by 32 canvas. */
+export const BACKGROUND = '#0c0e10'
+export const LOGO = '#c0fa70'
+export const BARS = [
+  { x: 0, top: 17 },
+  { x: 10, top: 9 },
+  { x: 20, top: 2 },
 ]
-export const LOGO_STROKE = 6
-export const LOGO_DOT = { x: 52, y: 18, r: 4 }
 
 export const MASKABLE_ICON = 'icons/maskable-512.png'
 

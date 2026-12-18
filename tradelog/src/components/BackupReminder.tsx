@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useDemo } from '../db/demo.ts'
 import { exportJsonBackup, useBackupSource } from '../db/backup.ts'
 import { updateSettings } from '../db/settings.ts'
 import { backupReminderDue } from '../lib/backup.ts'
@@ -14,7 +15,8 @@ function BackupReminder() {
   const source = useBackupSource()
   const [error, setError] = useState('')
 
-  if (!source || !backupReminderDue(source.trades, source.settings)) return null
+  const demo = useDemo()
+  if (demo || !source || !backupReminderDue(source.trades, source.settings)) return null
   const { lastBackupAt } = source.settings
 
   async function backUp() {
@@ -38,7 +40,7 @@ function BackupReminder() {
           : `Last backup ${formatDaysAgo(lastBackupAt)}`}
       </p>
       <p className="mt-0.5 text-sm text-muted">
-        Your trades live only on this phone. Save a copy to Files or iCloud Drive.
+        Your journal lives on this device. Save a backup somewhere safe.
       </p>
       {error && (
         <p role="alert" className="mt-1 text-sm text-loss">

@@ -274,7 +274,8 @@ export type PeriodPnl = {
 
 function nextMonth(month: string): string {
   const [y, m] = month.split('-').map(Number)
-  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`
+  const year = String(y + Number(m === 12)).padStart(4, '0')
+  return `${year}-${String((m % 12) + 1).padStart(2, '0')}`
 }
 
 /**
@@ -296,6 +297,8 @@ export function pnlByMonth(trades: Trade[]): PeriodPnl[] {
   const filled: PeriodPnl[] = []
   for (let m = months[0]; m <= last; m = nextMonth(m)) {
     filled.push(totals.get(m) ?? { month: m, pnl: 0, count: 0 })
+    // Stop before rolling December 9999 over to the lexically smaller 10000-01.
+    if (m === last) break
   }
   return filled
 }
@@ -308,11 +311,43 @@ export type PnlRow = {
   wins: number
 }
 
+export type PnlGroup = 'strategy' | 'symbol' | 'tag' | 'side' | 'weekday' | 'holding' | 'outcome'
+export type Outcome = 'wins' | 'losses' | 'breakeven'
+
+/** The breakdown table and its trade list must use identical membership rules. */
+function groupKeys(t: ClosedTrade, group: PnlGroup): string[] {
+  switch (group) {
+    case 'symbol':
+      return [t.symbol]
+    case 'strategy':
+      return [t.strategy]
+    case 'side':
+      return [t.side]
+    case 'outcome':
+      return [t.pnl >= BREAKEVEN ? 'wins' : t.pnl <= -BREAKEVEN ? 'losses' : 'breakeven']
+    case 'tag':
+      return t.tags.length ? t.tags : ['']
+    case 'weekday':
+      return [String(parseIsoDate(exitDay(t)).getDay())]
+    case 'holding': {
+      const days = daysBetween(t.entryDate, exitDay(t))
+      return [days === 0 ? '0' : days <= 7 ? '1' : days <= 30 ? '2' : '3']
+    }
+  }
+}
+
+/** Trades behind one breakdown row, most recent exit first. */
+export function tradesForGroup(trades: Trade[], group: PnlGroup, key: string): Trade[] {
+  return closedByExit(trades)
+    .filter((t) => groupKeys(t, group).includes(key))
+    .reverse()
+}
+
 /** Totals closed trades under each key they belong to. */
-function pnlBy(trades: Trade[], keysOf: (t: ClosedTrade) => string[]): PnlRow[] {
+function pnlBy(trades: Trade[], group: PnlGroup): PnlRow[] {
   const totals = new Map<string, PnlRow>()
   for (const t of closedByExit(trades)) {
-    for (const key of keysOf(t)) {
+    for (const key of groupKeys(t, group)) {
       const row = totals.get(key) ?? { key, pnl: 0, count: 0, wins: 0 }
       row.pnl += t.pnl
       row.count++
@@ -328,32 +363,35 @@ const bestFirst = (a: PnlRow, b: PnlRow) =>
 
 /** Realized P&L per strategy, best first. */
 export function pnlByStrategy(trades: Trade[]): PnlRow[] {
-  return pnlBy(trades, (t) => [t.strategy]).sort(bestFirst)
+  return pnlBy(trades, 'strategy').sort(bestFirst)
 }
 
 /** Realized P&L per symbol, biggest gain or loss first, so a short list shows both ends. */
 export function pnlBySymbol(trades: Trade[]): PnlRow[] {
-  return pnlBy(trades, (t) => [t.symbol]).sort(
+  return pnlBy(trades, 'symbol').sort(
     (a, b) => Math.abs(b.pnl) - Math.abs(a.pnl) || bestFirst(a, b),
   )
 }
 
 /** Realized P&L per tag, best first. A trade with several tags counts under each. */
 export function pnlByTag(trades: Trade[]): PnlRow[] {
-  return pnlBy(trades, (t) => (t.tags.length ? t.tags : [''])).sort(bestFirst)
+  return pnlBy(trades, 'tag').sort(bestFirst)
 }
 
 /** Realized P&L for longs and shorts, best first. */
 export function pnlBySide(trades: Trade[]): PnlRow[] {
-  return pnlBy(trades, (t) => [t.side]).sort(bestFirst)
+  return pnlBy(trades, 'side').sort(bestFirst)
 }
 
 /** Realized P&L per weekday of the exit, Monday first. Keys are Date.getDay() values. */
 export function pnlByWeekday(trades: Trade[]): PnlRow[] {
   const mondayFirst = (row: PnlRow) => (Number(row.key) + 6) % 7
-  return pnlBy(trades, (t) => [String(parseIsoDate(exitDay(t)).getDay())]).sort(
-    (a, b) => mondayFirst(a) - mondayFirst(b),
-  )
+  return pnlBy(trades, 'weekday').sort((a, b) => mondayFirst(a) - mondayFirst(b))
+}
+
+/** Group by calendar days held, from same-day exits to holds over a month. */
+export function pnlByHolding(trades: Trade[]): PnlRow[] {
+  return pnlBy(trades, 'holding').sort((a, b) => Number(a.key) - Number(b.key))
 }
 
 /**

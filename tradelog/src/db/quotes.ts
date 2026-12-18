@@ -1,4 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks'
+import { sampleData, useDemo } from './demo.ts'
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
   createExtendedClient,
@@ -14,6 +15,46 @@ import { db, type ExtendedQuote, type Quote } from './schema.ts'
 /** One client per source for the whole app, so caches and rate limits are shared. */
 export const priceClient = createPriceClient()
 export const extendedClient = createExtendedClient()
+
+/** Keep a bounded trace of actual observations. No history provider or
+ * interpolation is needed for the small price charts. */
+export async function saveQuote(next: Quote): Promise<void> {
+  await db.transaction('rw', db.quotes, async () => {
+    const last = await db.quotes.get(next.symbol)
+    if (last && last.fetchedAt > next.fetchedAt) return
+    const history =
+      !last || Boolean(next.manual) !== Boolean(last.manual) ? [] : (last.history ?? [last.price])
+    if (
+      !last ||
+      next.manual ||
+      last.priceTime !== next.priceTime ||
+      last.price !== next.price ||
+      !history.length
+    ) {
+      history.push(next.price)
+    }
+    await db.quotes.put({ ...next, history: history.slice(-60) })
+  })
+}
+
+export function saveManualPrice(symbol: string, price: number): Promise<void> {
+  if (!Number.isFinite(price) || price <= 0 || price > 1e12)
+    throw new Error('Enter a valid price above zero.')
+  const now = Date.now()
+  return saveQuote({
+    symbol,
+    price,
+    manual: true,
+    priceTime: now,
+    fetchedAt: now,
+    change: 0,
+    changePct: 0,
+    prevClose: 0,
+    open: 0,
+    high: 0,
+    low: 0,
+  })
+}
 
 /** Where prices come from: Finnhub for the regular session, the relay for the rest. */
 export type PriceSources = { apiKey: string; relayUrl: string }
@@ -93,9 +134,17 @@ export type LivePrices = {
 
 /** Live prices for these symbols; undefined while loading. */
 export function useLivePrices(symbols: string[], now: number): LivePrices | undefined {
-  const quotes = useQuotes(symbols)
-  const extended = useExtendedQuotes(symbols)
+  const demo = useDemo()
+  const quotes = useQuotes(demo ? [] : symbols)
+  const extended = useExtendedQuotes(demo ? [] : symbols)
   return useMemo(() => {
+    if (demo) {
+      const prices = new Map<string, LivePrice>()
+      const quotes = sampleData().quotes
+      for (const [symbol, q] of quotes)
+        prices.set(symbol, { ...livePrice(q, undefined, now)!, source: 'sample', fetchedAt: now })
+      return { prices, quotes }
+    }
     if (!quotes || !extended) return undefined
     const prices = new Map<string, LivePrice>()
     for (const s of new Set([...quotes.keys(), ...extended.keys()])) {
@@ -103,7 +152,7 @@ export function useLivePrices(symbols: string[], now: number): LivePrices | unde
       if (live) prices.set(s, live)
     }
     return { prices, quotes }
-  }, [quotes, extended, now])
+  }, [demo, quotes, extended, now])
 }
 
 /**
@@ -116,6 +165,7 @@ export function priceFailure(
   status: PriceStatus,
   online: boolean,
 ): QuoteError | undefined {
+  if (live?.source === 'sample') return undefined
   if (!online) return 'offline'
   if (live?.source === 'yahoo') {
     const failure = status.extendedFailures[symbol]
@@ -131,7 +181,7 @@ let seeded: Promise<void> | null = null
 function seedCache(): Promise<void> {
   seeded ??= db.quotes
     .toArray()
-    .then((quotes) => priceClient.seed(quotes))
+    .then((quotes) => priceClient.seed(quotes.filter((q) => !q.manual)))
     .catch(() => {})
   return seeded
 }
@@ -163,7 +213,7 @@ async function refreshFinnhub(
       const result = await priceClient.getQuote(symbol, apiKey, options)
       if (result.ok && !result.fromCache) {
         // A failed write only loses the offline copy; the price still shows
-        await db.quotes.put(result.quote).catch(() => {})
+        await saveQuote(result.quote).catch(() => {})
       }
       const failures = { ...status.failures }
       if (result.ok) delete failures[symbol]

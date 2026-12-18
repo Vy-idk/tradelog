@@ -8,6 +8,8 @@ export type TradeDraft = {
   quantity: string
   entryPrice: string
   entryDate: string
+  stopPrice: string
+  targetPrice: string
   exitPrice: string
   exitDate: string
   fees: string
@@ -31,6 +33,8 @@ export const FIELD_ORDER: DraftField[] = [
   'exitPrice',
   'exitDate',
   'fees',
+  'stopPrice',
+  'targetPrice',
   'strategy',
   'tags',
   'notes',
@@ -45,6 +49,8 @@ export function emptyDraft(entryDate: string): TradeDraft {
     quantity: '',
     entryPrice: '',
     entryDate,
+    stopPrice: '',
+    targetPrice: '',
     exitPrice: '',
     exitDate: '',
     fees: '',
@@ -68,6 +74,8 @@ export function draftFromTrade(trade: Trade): TradeDraft {
     quantity: numberText(trade.quantity),
     entryPrice: numberText(trade.entryPrice),
     entryDate: trade.entryDate,
+    stopPrice: trade.stopPrice == null ? '' : numberText(trade.stopPrice),
+    targetPrice: trade.targetPrice == null ? '' : numberText(trade.targetPrice),
     exitPrice: trade.exitPrice === null ? '' : numberText(trade.exitPrice),
     exitDate: trade.exitDate ?? '',
     fees: trade.fees === 0 ? '' : numberText(trade.fees),
@@ -98,7 +106,8 @@ export function normalizeSymbol(text: string): string {
 export function symbolError(symbol: string): string | null {
   if (!symbol) return 'Symbol is required'
   if (symbol.length > 15) return 'Use 15 characters or fewer'
-  if (!/^[A-Z0-9][A-Z0-9.\-/:^=]*$/.test(symbol)) return 'Use letters, numbers and . - / : only'
+  if (!/^[A-Z0-9][A-Z0-9.\-/:^=]*$/.test(symbol))
+    return 'Start with a letter or number. Then use letters, numbers or . - / : ^ ='
   return null
 }
 
@@ -128,7 +137,7 @@ function checkPositive(text: string, label: string): { value?: number; error?: s
   return { value }
 }
 
-export function validateDraft(draft: TradeDraft): DraftResult {
+export function validateDraft(draft: TradeDraft, latestDate?: string): DraftResult {
   const errors: DraftErrors = {}
 
   const symbol = normalizeSymbol(draft.symbol)
@@ -145,6 +154,8 @@ export function validateDraft(draft: TradeDraft): DraftResult {
 
   if (!draft.entryDate) errors.entryDate = 'Entry date is required'
   else if (!isIsoDate(draft.entryDate)) errors.entryDate = 'Enter a valid date'
+  else if (latestDate && draft.entryDate > latestDate)
+    errors.entryDate = 'Entry date is in the future'
 
   // Exit price and date go together: both blank means the trade is open
   let exitPrice: number | null = null
@@ -160,6 +171,8 @@ export function validateDraft(draft: TradeDraft): DraftResult {
     }
     if (!hasExitDate) errors.exitDate = 'Add the exit date, or clear the exit price'
     else if (!isIsoDate(draft.exitDate)) errors.exitDate = 'Enter a valid date'
+    else if (latestDate && draft.exitDate > latestDate)
+      errors.exitDate = 'Exit date is in the future'
     else if (isIsoDate(draft.entryDate) && draft.exitDate < draft.entryDate)
       errors.exitDate = 'Exit date is before the entry date'
     else exitDate = draft.exitDate
@@ -175,6 +188,20 @@ export function validateDraft(draft: TradeDraft): DraftResult {
   }
 
   const strategy = draft.strategy.trim().replace(/\s+/g, ' ')
+  const plan: Pick<TradeInput, 'stopPrice' | 'targetPrice'> = {}
+  for (const field of ['stopPrice', 'targetPrice'] as const) {
+    if (!draft[field].trim()) continue
+    const label = field === 'stopPrice' ? 'Initial stop' : 'Target'
+    const price = checkPositive(draft[field], label)
+    const above = (field === 'targetPrice') === (draft.side === 'long')
+    if (price.error) errors[field] = price.error
+    else if (
+      entryPrice.value &&
+      (above ? price.value! <= entryPrice.value : price.value! >= entryPrice.value)
+    )
+      errors[field] = label + ' must be ' + (above ? 'above' : 'below') + ' entry'
+    else plan[field] = price.value
+  }
   if (strategy.length > 40) errors.strategy = 'Use 40 characters or fewer'
 
   if (Object.keys(errors).length > 0) return { ok: false, errors }
@@ -187,6 +214,7 @@ export function validateDraft(draft: TradeDraft): DraftResult {
       quantity: quantity.value!,
       entryPrice: entryPrice.value!,
       entryDate: draft.entryDate,
+      ...plan,
       exitPrice,
       exitDate,
       fees,

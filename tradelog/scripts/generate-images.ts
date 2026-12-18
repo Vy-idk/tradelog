@@ -1,24 +1,9 @@
-/**
- * Draws the maskable app icon and the iOS launch screens from the favicon's
- * logo, with no image libraries: the logo is a few round-capped strokes, so
- * each pixel's coverage comes straight from its distance to them.
- *
- *   npm run images
- */
+/** Generate install icons and launch screens with npm run images. */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync } from 'node:zlib'
-import {
-  BACKGROUND,
-  LOGO,
-  LOGO_DOT,
-  LOGO_LINE,
-  LOGO_STROKE,
-  MASKABLE_ICON,
-  SPLASH_SCREENS,
-  splashPath,
-} from './pwa-images.ts'
+import { BACKGROUND, LOGO, BARS, MASKABLE_ICON, SPLASH_SCREENS, splashPath } from './pwa-images.ts'
 
 const publicDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public')
 
@@ -29,36 +14,17 @@ function hexToRgb(hex: string): Rgb {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
 }
 
-/** Distance from (px, py) to the segment a–b. */
-function segmentDistance(px: number, py: number, a: [number, number], b: [number, number]) {
-  const [ax, ay] = a
-  const dx = b[0] - ax
-  const dy = b[1] - ay
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
-  return Math.hypot(px - ax - t * dx, py - ay - t * dy)
+/** Signed distances to the four straight edges of each slanted bar. */
+function logoDistance(x: number, y: number) {
+  let distance = Infinity
+  for (const bar of BARS) {
+    const dx = x - bar.x - (29 - y) / 3
+    distance = Math.min(distance, Math.max(bar.top - y, y - 29, -dx * 0.949, (dx - 7) * 0.949))
+  }
+  return distance
 }
 
-/** Signed distance, in logo units, from a point to the logo's edge (negative inside). */
-function logoDistance(x: number, y: number): number {
-  let d = Math.hypot(x - LOGO_DOT.x, y - LOGO_DOT.y) - LOGO_DOT.r
-  for (let i = 1; i < LOGO_LINE.length; i++) {
-    d = Math.min(d, segmentDistance(x, y, LOGO_LINE[i - 1], LOGO_LINE[i]) - LOGO_STROKE / 2)
-  }
-  return d
-}
-
-/** The logo's bounding box in its 64-unit viewBox. */
-const bounds = (() => {
-  const xs = [...LOGO_LINE.map((p) => p[0]), LOGO_DOT.x]
-  const ys = [...LOGO_LINE.map((p) => p[1]), LOGO_DOT.y]
-  const pad = Math.max(LOGO_STROKE / 2, LOGO_DOT.r)
-  return {
-    minX: Math.min(...xs) - pad,
-    maxX: Math.max(...xs) + pad,
-    minY: Math.min(...ys) - pad,
-    maxY: Math.max(...ys) + pad,
-  }
-})()
+const bounds = { minX: 0, maxX: 36, minY: 2, maxY: 29 }
 
 /**
  * An RGB image of the background with the logo centred on it, `scale`
@@ -124,11 +90,12 @@ function write(path: string, width: number, height: number, scale: number) {
   console.log(`${path}  ${width}×${height}  ${(data.length / 1024).toFixed(1)} KB`)
 }
 
-// Maskable: Android crops icons to shapes as small as a circle 80% wide, so
-// the logo's box (diagonal ≈ 57 units) has to fit well inside that circle
-write(MASKABLE_ICON, 512, 512, 6.25)
+// Keep the maskable version inside the central 80% safe circle.
+write(MASKABLE_ICON, 512, 512, 8.75)
+write('icons/icon-512.png', 512, 512, 10.5)
+write('icons/icon-192.png', 192, 192, 3.95)
+write('icons/apple-touch-icon.png', 180, 180, 3.65)
 
-// Launch screens: the logo about 105 points wide, like a native launch screen
 for (const s of SPLASH_SCREENS) {
-  write(splashPath(s), s.width * s.pixelRatio, s.height * s.pixelRatio, 2.25 * s.pixelRatio)
+  write(splashPath(s), s.width * s.pixelRatio, s.height * s.pixelRatio, 2.8 * s.pixelRatio)
 }

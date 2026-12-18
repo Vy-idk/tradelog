@@ -228,17 +228,17 @@ export function createPriceClient(options: PriceClientOptions = {}) {
       }
       backoffMs = BACKOFF_START
       if (res.status === 403) {
-        misses.set(symbol, { error: 'no-access', at: now() })
+        misses.set(`${apiKey}\n${symbol}`, { error: 'no-access', at: now() })
         return fail('no-access')
       }
       if (!res.ok) return fail('failed')
 
       const quote = parseQuote(symbol, body, now())
       if (!quote) {
-        misses.set(symbol, { error: 'not-found', at: now() })
+        misses.set(`${apiKey}\n${symbol}`, { error: 'not-found', at: now() })
         return fail('not-found')
       }
-      misses.delete(symbol)
+      misses.delete(`${apiKey}\n${symbol}`)
       cache.set(symbol, quote)
       return { ok: true, quote, fromCache: false }
     } finally {
@@ -257,7 +257,8 @@ export function createPriceClient(options: PriceClientOptions = {}) {
       if (cached && now() - cached.fetchedAt < maxAge) {
         return Promise.resolve({ ok: true, quote: cached, fromCache: true })
       }
-      const miss = misses.get(symbol)
+      const key = `${apiKey}\n${symbol}`
+      const miss = misses.get(key)
       if (miss && now() - miss.at < maxAge) {
         return Promise.resolve({ ok: false, error: miss.error, cached })
       }
@@ -265,7 +266,6 @@ export function createPriceClient(options: PriceClientOptions = {}) {
       if (reason) return Promise.resolve({ ok: false, error: reason, cached })
 
       // One request per symbol at a time; later callers share it
-      const key = `${apiKey}\n${symbol}`
       let pending = inFlight.get(key)
       if (!pending) {
         pending = request(symbol, apiKey).finally(() => inFlight.delete(key))

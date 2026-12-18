@@ -84,7 +84,10 @@ export default defineConfig({
           { src: MASKABLE_ICON, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
-      workbox: { navigateFallback: `${BASE}index.html` },
+      workbox: {
+        navigateFallback: `${BASE}index.html`,
+        globPatterns: ['**/*.{js,css,html,svg,woff2,png,webmanifest}'],
+      },
     }),
   ],
 })

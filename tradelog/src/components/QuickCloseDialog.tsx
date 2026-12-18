@@ -86,7 +86,10 @@ function QuickCloseForm({
       : draftFromTrade(trade).fees)
 
   // Reuse the full trade validation so the rules match the edit form exactly
-  const result = validateDraft({ ...draftFromTrade(trade), quantity, exitPrice, exitDate, fees })
+  const result = validateDraft(
+    { ...draftFromTrade(trade), quantity, exitPrice, exitDate, fees },
+    today(),
+  )
   const errors = result.ok ? {} : result.errors
   const exitPriceError = exitPrice.trim() === '' ? 'Exit price is required' : errors.exitPrice
   const quantityError =
@@ -108,7 +111,7 @@ function QuickCloseForm({
     if (!close || saving) return
     setSaving(true)
     try {
-      await closeTrade(trade.id, close)
+      await closeTrade(trade.id, close, trade.updatedAt)
       onDone()
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : String(err))
@@ -167,7 +170,7 @@ function QuickCloseForm({
           onClick={() => setExitPrice(currentPrice)}
           className={`${chipClass} -mt-1 tabular-nums`}
         >
-          Use {priceStale ? 'last' : 'current'}
+          Use {quote.source === 'manual' ? 'manual' : priceStale ? 'last' : 'current'}
           {sessionText} price {formatPrice(quote.price)} · {formatAge(quote.fetchedAt)}
         </button>
       ) : (

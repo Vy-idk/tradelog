@@ -1,35 +1,31 @@
-import { lazy, Suspense, useLayoutEffect, useRef } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import CashNotice from './components/CashNotice.tsx'
 import Screen from './components/Screen.tsx'
-import TabBar from './components/TabBar.tsx'
+import TabBar, { Header } from './components/TabBar.tsx'
 import UpdateWhenIdle from './components/UpdateWhenIdle.tsx'
+import { db } from './db/schema.ts'
+import { Workspace } from './db/demo.ts'
 import { useLoadedSettings } from './db/settings.ts'
 import { AmountsHidden } from './lib/amounts.ts'
+import Overview from './screens/Overview.tsx'
 import Journal from './screens/Journal.tsx'
-import Settings from './screens/Settings.tsx'
-import TradeForm from './screens/TradeForm.tsx'
-import Watchlist from './screens/Watchlist.tsx'
 
-// Charts are the bulk of the bundle, so they load when Stats is first opened
 const Stats = lazy(() => import('./screens/Stats.tsx'))
+const TradeForm = lazy(() => import('./screens/TradeForm.tsx'))
+const Settings = lazy(() => import('./screens/Settings.tsx'))
+const Watchlist = lazy(() => import('./screens/Watchlist.tsx'))
 
-/** The four tab screens share one scroll area above the bottom tab bar. */
 function TabLayout() {
   const main = useRef<HTMLElement>(null)
   const { pathname } = useLocation()
-
-  // Each tab starts at the top instead of inheriting the last tab's scroll
   useLayoutEffect(() => {
     if (main.current) main.current.scrollTop = 0
   }, [pathname])
-
   return (
-    // The notch padding sits outside the scroll area, so scrolled content
-    // never slides under the clock in the transparent status bar
     <div className="flex h-full flex-col pt-[env(safe-area-inset-top)]">
-      {/* relative: screen-reader labels are absolute, and would otherwise escape
-          this panel and make the whole page scrollable */}
+      <Header />
       <main
         ref={main}
         className="relative flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
@@ -41,32 +37,107 @@ function TabLayout() {
   )
 }
 
+function initialChoice() {
+  try {
+    return localStorage.getItem('tradelog.personal') ? false : null
+  } catch {
+    return null
+  }
+}
+
 function App() {
   const settings = useLoadedSettings()
+  const { pathname } = useLocation()
+  const [preview, setPreview] = useState<boolean | null>(initialChoice)
+  const empty = useLiveQuery(
+    async () => !(await db.trades.count()) && !(await db.watchlist.count()),
+  )
+  const switchTo = useCallback((demo: boolean) => setPreview(demo), [])
+  useLayoutEffect(() => {
+    document.documentElement.dataset.accent = settings?.accent ?? 'lime'
+  }, [settings?.accent])
+
+  const fresh =
+    empty &&
+    settings &&
+    !settings.finnhubApiKey &&
+    !settings.priceRelayUrl &&
+    !settings.startingBalance &&
+    !settings.cashBalances.length &&
+    !settings.lastBackupAt
+  const personal = pathname === '/settings' || (preview === null && fresh === false)
+  if (personal && preview !== false) setPreview(false)
+  useEffect(() => {
+    if (preview === false) {
+      try {
+        localStorage.setItem('tradelog.personal', '1')
+      } catch {
+        /* Private browsing */
+      }
+    }
+  }, [preview])
+
+  // Wait for local data before deciding whether this is a first visit.
+  if (!settings || empty === undefined)
+    return (
+      <div className="boot" role="status">
+        Opening TradeLog…
+      </div>
+    )
+  const demo = Boolean(preview ?? fresh) && pathname !== '/settings' && pathname !== '/trade/new'
   return (
-    // Masked until the setting loads, so hidden amounts never flash on opening
-    <AmountsHidden value={settings?.hideAmounts ?? true}>
-      <UpdateWhenIdle />
-      <CashNotice />
-      <Routes>
-        <Route element={<TabLayout />}>
-          <Route path="/" element={<Journal />} />
+    <AmountsHidden value={settings.hideAmounts}>
+      <Workspace value={{ demo, switchTo }}>
+        <UpdateWhenIdle />
+        <CashNotice />
+        <Routes>
+          <Route element={<TabLayout />}>
+            <Route path="/" element={<Overview />} />
+            <Route path="/journal" element={<Journal />} />
+            <Route
+              path="/stats"
+              element={
+                <Suspense fallback={<Screen title="Analytics" />}>
+                  <Stats />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/watchlist"
+              element={
+                <Suspense fallback={<Screen title="Watchlist" />}>
+                  <Watchlist />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/settings"
+              element={
+                <Suspense fallback={<Screen title="Settings" />}>
+                  <Settings />
+                </Suspense>
+              }
+            />
+          </Route>
           <Route
-            path="/stats"
+            path="/trade/new"
             element={
-              <Suspense fallback={<Screen title="Stats" />}>
-                <Stats />
+              <Suspense fallback={null}>
+                <TradeForm />
               </Suspense>
             }
           />
-          <Route path="/watchlist" element={<Watchlist />} />
-          <Route path="/settings" element={<Settings />} />
-        </Route>
-        {/* Full-screen form without the tab bar, which would float above the keyboard */}
-        <Route path="/trade/new" element={<TradeForm />} />
-        <Route path="/trade/:id" element={<TradeForm />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+          <Route
+            path="/trade/:id"
+            element={
+              <Suspense fallback={null}>
+                <TradeForm />
+              </Suspense>
+            }
+          />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Workspace>
     </AmountsHidden>
   )
 }

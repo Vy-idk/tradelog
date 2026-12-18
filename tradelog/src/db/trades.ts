@@ -1,4 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks'
+import { sampleData, useDemo } from './demo.ts'
 import {
   moveCash,
   planClose,
@@ -15,11 +16,13 @@ import { compareNewestFirst } from '../lib/journal.ts'
 import { isClosed } from '../lib/pnl.ts'
 import type { PartialClose } from '../lib/positions.ts'
 import { db, type Trade, type TradeInput } from './schema.ts'
-import { DEFAULT_SETTINGS } from './settings.ts'
+import { changedForBackup, DEFAULT_SETTINGS } from './settings.ts'
 
 /** All trades, newest first; undefined while loading. */
 export function useTrades(): Trade[] | undefined {
-  return useLiveQuery(async () => (await db.trades.toArray()).sort(compareNewestFirst))
+  const demo = useDemo()
+  const data = useLiveQuery(async () => (await db.trades.toArray()).sort(compareNewestFirst))
+  return demo ? sampleData().trades : data
 }
 
 /** One trade; undefined while loading, null if it doesn't exist. */
@@ -36,10 +39,13 @@ async function withCash(write: (tracking: boolean) => Promise<number>): Promise<
   const move = await db.transaction('rw', db.trades, db.settings, db.fxRates, async () => {
     const settings = { ...DEFAULT_SETTINGS, ...(await db.settings.get('app')) }
     const delta = await write(tracksCash(settings))
-    if (delta === 0) return null
+    if (delta === 0) {
+      await db.settings.put(changedForBackup(settings))
+      return null
+    }
     const rates = (await db.fxRates.get('USD')) as FxRates | undefined
     const moved = moveCash(settings.cashBalances, delta, rates, newId)
-    await db.settings.put({ ...settings, cashBalances: moved.balances })
+    await db.settings.put(changedForBackup({ ...settings, cashBalances: moved.balances }))
     return moved
   })
   if (move && worthTelling(move)) showCashNotice(move)
@@ -57,12 +63,31 @@ export async function addTrade(input: TradeInput): Promise<string> {
   return id
 }
 
-export async function updateTrade(id: string, input: TradeInput): Promise<void> {
+/** Check the form's original revision inside the write transaction. A partial
+ * close in another tab must never be silently undone by a stale edit. */
+async function currentTrade(id: string, revision: number): Promise<Trade> {
+  const trade = await db.trades.get(id)
+  if (!trade) throw new Error("This trade doesn't exist anymore")
+  if (trade.updatedAt !== revision) {
+    throw new Error(
+      'This trade changed while you were editing it. Reopen it to see the latest version.',
+    )
+  }
+  return trade
+}
+
+function nextRevision(trade: Trade) {
+  return Math.max(Date.now(), trade.updatedAt + 1)
+}
+
+export async function updateTrade(id: string, input: TradeInput, revision: number): Promise<void> {
   await withCash(async (tracking) => {
-    const trade = await db.trades.get(id)
-    if (!trade) throw new Error("This trade doesn't exist anymore")
+    const trade = await currentTrade(id, revision)
     const { delta, moved } = planSave(trade, input, tracking)
-    await db.trades.put(withCashMoved({ ...trade, ...input, updatedAt: Date.now() }, moved))
+    const edited = { ...trade, ...input, updatedAt: nextRevision(trade) }
+    if (input.stopPrice === undefined) delete edited.stopPrice
+    if (input.targetPrice === undefined) delete edited.targetPrice
+    await db.trades.put(withCashMoved(edited, moved))
     return delta
   })
 }
@@ -71,22 +96,23 @@ export async function updateTrade(id: string, input: TradeInput): Promise<void> 
  * Closes some or all of an open trade. Closing part of it splits it in one
  * transaction, so shares can't go missing or be counted twice.
  */
-export async function closeTrade(id: string, close: PartialClose): Promise<void> {
+export async function closeTrade(id: string, close: PartialClose, revision: number): Promise<void> {
   await withCash(async (tracking) => {
-    const trade = await db.trades.get(id)
-    if (!trade) throw new Error("This trade doesn't exist anymore")
+    const trade = await currentTrade(id, revision)
     if (isClosed(trade)) throw new Error('This trade is already closed')
-    const { closed, open, delta } = planClose(trade, close, tracking, newId(), Date.now())
+    if (!(close.quantity > 0 && close.quantity <= trade.quantity)) {
+      throw new Error('Check the number of shares left in this trade.')
+    }
+    const { closed, open, delta } = planClose(trade, close, tracking, newId(), nextRevision(trade))
     await db.trades.put(closed)
     if (open) await db.trades.put(open)
     return delta
   })
 }
 
-export async function deleteTrade(id: string): Promise<void> {
+export async function deleteTrade(id: string, revision: number): Promise<void> {
   await withCash(async (tracking) => {
-    const trade = await db.trades.get(id)
-    if (!trade) return 0
+    const trade = await currentTrade(id, revision)
     await db.trades.delete(id)
     return planDelete(trade, tracking)
   })
