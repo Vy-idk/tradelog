@@ -203,6 +203,34 @@ test('an open position can be marked, reviewed and closed without a watchlist or
   await expect(page.getByLabel('Amount', { exact: true })).toHaveValue('1000')
 })
 
+test('installed phone tabs reach the screen edge and clear the home indicator', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== 'chromium', 'Safe area emulation requires Chrome DevTools')
+  await page.setViewportSize({ width: 393, height: 852 })
+  const session = await page.context().newCDPSession(page)
+  await session.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 59, bottom: 34 } })
+  await start(page)
+  // Chromium can't emulate standalone display mode on a regular tab.
+  await page.evaluate(() => {
+    for (const sheet of document.styleSheets) {
+      for (const rule of sheet.cssRules) {
+        if (rule instanceof CSSMediaRule && rule.conditionText === '(display-mode: standalone)') {
+          rule.media.appendMedium('all')
+        }
+      }
+    }
+  })
+  // Model iOS resolving fixed percentage heights one status bar short of the screen.
+  await page.addStyleTag({
+    content: 'html { transform: translateZ(0); height: calc(100vh - env(safe-area-inset-top)); }',
+  })
+  const nav = page.locator('.mobile-nav')
+  expect(await nav.evaluate((el) => el.getBoundingClientRect().bottom)).toBe(852)
+  await expect(nav).toHaveCSS('padding-bottom', '34px')
+})
+
 test('no horizontal page overflow across compact phone, tablet and laptop widths', async ({
   page,
 }) => {

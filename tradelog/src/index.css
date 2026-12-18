@@ -59,6 +59,13 @@ body,
 #root {
   height: 100%;
 }
+/* Installed iOS apps can resolve 100% and 100dvh one status bar short. */
+@media (display-mode: standalone) {
+  html,
+  body {
+    height: 100vh;
+  }
+}
 html,
 body {
   overflow: hidden;
@@ -579,7 +586,7 @@ dialog[open] {
   .mobile-nav {
     display: grid;
     grid-template-columns: repeat(5, 1fr);
-    padding: 7px var(--gutter) calc(7px + env(safe-area-inset-bottom));
+    padding: 7px var(--gutter) max(7px, env(safe-area-inset-bottom));
     background: #111417;
     border-top: 1px solid var(--color-border);
     touch-action: none;
